@@ -112,6 +112,7 @@
             src={iconSrc(service)}
             alt=""
             class="icon-img"
+            onload={(e) => e.currentTarget.style.display = ''}
             onerror={(e) => e.currentTarget.style.display = 'none'}
           />
         </div>
@@ -150,7 +151,7 @@
         <div class="icon-pick">
           <div class="icon-preview-box">
             {#if form.icon}
-              <img src={form.icon} alt="" style="width:100%;height:100%;object-fit:contain;border-radius:10px" onerror={(e) => e.currentTarget.style.opacity='0.2'} />
+              <img src={form.icon} alt="" style="width:100%;height:100%;object-fit:contain;border-radius:10px" onload={(e) => e.currentTarget.style.opacity=''} onerror={(e) => e.currentTarget.style.opacity='0.2'} />
             {:else}
               <svg viewBox="0 0 24 24" fill="none" stroke="#aeaeb2" stroke-width="1.5" width="22" height="22">
                 <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
