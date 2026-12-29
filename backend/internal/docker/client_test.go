@@ -1,8 +1,11 @@
 package docker
 
 import (
+	"encoding/json"
+	"reflect"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestProxyURLs(t *testing.T) {
@@ -24,5 +27,48 @@ func TestProxyURLs(t *testing.T) {
 				t.Errorf("got %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestFillRates(t *testing.T) {
+	now := time.Now()
+	prev := sample{cpu: 1000, systemCPU: 10_000, cpus: 4, rx: 500, tx: 100, at: now}
+	after := func(d time.Duration, cpu, rx uint64) sample {
+		return sample{cpu: cpu, systemCPU: 14_000, cpus: 4, rx: rx, tx: 400, at: now.Add(d)}
+	}
+	tests := map[string]struct {
+		prev, cur sample
+		cpu, rx   *float64
+	}{
+		"normal":                     {prev, after(3*time.Second, 1500, 3500), new(50.0), new(1000.0)},
+		"idle is 0, not unknown":     {prev, after(3*time.Second, 1000, 500), new(0.0), new(0.0)},
+		"first sample":               {sample{}, after(3*time.Second, 1500, 3500), nil, nil},
+		"sample from before a pause": {prev, after(time.Hour, 1500, 3500), nil, nil},
+		"restarted":                  {prev, after(3*time.Second, 10, 20), nil, nil},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var info ContainerInfo
+			fillRates(&info, tt.prev, tt.cur)
+			if !reflect.DeepEqual(info.CPUPercent, tt.cpu) || !reflect.DeepEqual(info.NetRxBytesS, tt.rx) {
+				got, _ := json.Marshal(info)
+				t.Errorf("got %s", got)
+			}
+		})
+	}
+}
+
+func TestFillMemory(t *testing.T) {
+	var s containerStatsJSON
+	var info ContainerInfo
+	s.fillMemory(&info)
+	if info.MemUsedMB != nil || info.MemPercent != nil {
+		t.Error("missing memory stats must stay unknown")
+	}
+	s.MemoryStats.Usage, s.MemoryStats.Limit = 300<<20, 1000<<20
+	s.MemoryStats.Stats = map[string]uint64{"inactive_file": 100 << 20}
+	s.fillMemory(&info)
+	if *info.MemUsedMB != 200 || *info.MemPercent != 20 {
+		t.Errorf("got %v MB, %v%%", *info.MemUsedMB, *info.MemPercent)
 	}
 }

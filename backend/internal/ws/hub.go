@@ -39,8 +39,14 @@ type Hub struct {
 	cfgStore   *config.Store
 	cancelPoll context.CancelFunc
 
+	// Last container message sent, guarded by mu
+	lastContainers   []byte
+	lastContainersAt time.Time
+
 	containerPollMu   sync.Mutex
 	lastContainerPoll time.Time
+
+	hostName func() string
 }
 
 func NewHub(dockerClient *docker.Client, piholeClient *pihole.Client, immichClient *immich.Client, cfgStore *config.Store) *Hub {
@@ -50,6 +56,11 @@ func NewHub(dockerClient *docker.Client, piholeClient *pihole.Client, immichClie
 		pihole:   piholeClient,
 		immich:   immichClient,
 		cfgStore: cfgStore,
+		hostName: sync.OnceValue(func() string {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			return dockerClient.HostName(ctx)
+		}),
 	}
 }
 
@@ -57,6 +68,12 @@ func (h *Hub) AddClient(conn *websocket.Conn) {
 	h.mu.Lock()
 	h.clients[conn] = struct{}{}
 	wasEmpty := len(h.clients) == 1
+	// The scan below is skipped when another one has just run: show that one's result meanwhile
+	if time.Since(h.lastContainersAt) < 2*containerPollInterval {
+		if err := conn.WriteMessage(websocket.TextMessage, h.lastContainers); err != nil {
+			log.Printf("ws: write error: %v", err)
+		}
+	}
 	h.mu.Unlock()
 
 	if wasEmpty {
@@ -117,6 +134,9 @@ func (h *Hub) send(payload Payload) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 
+	if payload.Containers != nil {
+		h.lastContainers, h.lastContainersAt = data, time.Now()
+	}
 	for conn := range h.clients {
 		if err := conn.WriteMessage(websocket.TextMessage, data); err != nil {
 			log.Printf("ws: write error, removing client: %v", err)
@@ -132,11 +152,21 @@ func (h *Hub) broadcastFast() {
 		log.Printf("ws: system stats error: %v", err)
 		return
 	}
+	stats.Info = hostInfo(stats.Info, h.hostName())
 	h.send(Payload{System: stats})
 }
 
+// hostInfo replaces a container's own host name and IP address, which say nothing about
+// the machine, by the machine's name. With host networking both are already right.
+func hostInfo(info system.SysInfo, host string) system.SysInfo {
+	if host != "" && host != info.Hostname {
+		info.Hostname, info.IP = host, ""
+	}
+	return info
+}
+
 // broadcastContainersThrottled runs broadcastContainers unless the last run
-// was less than containerPollInterval ago. Container stats are expensive
+// was only just started. Container stats are expensive
 // (one Docker API call per container), and both the poll ticker and every
 // new client connection call this -- without throttling, a flaky connection
 // or several tabs reconnecting fires far more of these scans than the
@@ -144,7 +174,8 @@ func (h *Hub) broadcastFast() {
 // was introduced to stop.
 func (h *Hub) broadcastContainersThrottled() {
 	h.containerPollMu.Lock()
-	if time.Since(h.lastContainerPoll) < containerPollInterval {
+	// Half a second of slack: ticks aren't exact, and one that is a millisecond early must not be skipped
+	if time.Since(h.lastContainerPoll) < containerPollInterval-500*time.Millisecond {
 		h.containerPollMu.Unlock()
 		return
 	}

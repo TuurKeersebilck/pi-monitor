@@ -4,31 +4,35 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/client"
 
 	"github.com/tuurk/dashboard/internal/roundutil"
 )
 
 type ContainerInfo struct {
-	Name        string  `json:"name"`
-	Image       string  `json:"image"`
-	Status      string  `json:"status"`
-	Uptime      string  `json:"uptime"`
-	Running     bool    `json:"running"`
-	Group       string  `json:"group"`
-	URL         string  `json:"url"`
-	CPUPercent  float64 `json:"cpu_percent"`
-	MemUsedMB   float64 `json:"mem_used_mb"`
-	MemLimitMB  float64 `json:"mem_limit_mb"`
-	MemPercent  float64 `json:"mem_percent"`
-	NetRxBytesS float64 `json:"net_rx_bytes_s"`
-	NetTxBytesS float64 `json:"net_tx_bytes_s"`
+	Name    string `json:"name"`
+	Image   string `json:"image"`
+	Status  string `json:"status"`
+	Uptime  string `json:"uptime"`
+	Running bool   `json:"running"`
+	Group   string `json:"group"`
+	URL     string `json:"url"`
+
+	// null when unknown, so the dashboard doesn't show it as 0
+	CPUPercent  *float64 `json:"cpu_percent"`
+	MemUsedMB   *float64 `json:"mem_used_mb"`
+	MemLimitMB  *float64 `json:"mem_limit_mb"`
+	MemPercent  *float64 `json:"mem_percent"`
+	NetRxBytesS *float64 `json:"net_rx_bytes_s"`
+	NetTxBytesS *float64 `json:"net_tx_bytes_s"`
 }
 
 // containerStatsJSON holds only the fields we need from Docker's stats API response.
@@ -40,12 +44,6 @@ type containerStatsJSON struct {
 		SystemCPUUsage uint64 `json:"system_cpu_usage"`
 		OnlineCPUs     int    `json:"online_cpus"`
 	} `json:"cpu_stats"`
-	PreCPUStats struct {
-		CPUUsage struct {
-			TotalUsage uint64 `json:"total_usage"`
-		} `json:"cpu_usage"`
-		SystemCPUUsage uint64 `json:"system_cpu_usage"`
-	} `json:"precpu_stats"`
 	MemoryStats struct {
 		Usage uint64            `json:"usage"`
 		Limit uint64            `json:"limit"`
@@ -57,18 +55,23 @@ type containerStatsJSON struct {
 	} `json:"networks"`
 }
 
-// netSample bundles a container's network byte counters with the moment
-// they were captured, so a rate calculation always pairs bytes and time
-// from the same snapshot -- see ListContainers for why that matters.
-type netSample struct {
-	rx, tx uint64
-	at     time.Time
+// sample holds a container's counters and the moment they were read. They are kept
+// together, so a rate never pairs one reading's counters with another one's time.
+type sample struct {
+	cpu, systemCPU uint64
+	cpus           int
+	rx, tx         uint64
+	at             time.Time
 }
 
+// Nothing is polled while no browser is connected. An older sample would give the
+// average over that whole pause instead of the current use.
+const maxSampleAge = 15 * time.Second
+
 type Client struct {
-	cli     *client.Client
-	mu      sync.Mutex
-	prevNet map[string]netSample // containerID -> last snapshot
+	cli  *client.Client
+	mu   sync.Mutex
+	prev map[string]sample // containerID -> last sample
 }
 
 func NewClient() (*Client, error) {
@@ -76,7 +79,7 @@ func NewClient() (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Client{cli: cli, prevNet: make(map[string]netSample)}, nil
+	return &Client{cli: cli, prev: make(map[string]sample)}, nil
 }
 
 // ContainerSummary describes a container without live stats, which are expensive to collect.
@@ -221,23 +224,20 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerInfo, error) {
 
 	wg.Wait()
 
-	// Rebuild prevNet with only containers still present so stale IDs don't accumulate.
+	// Forget containers that are gone so stale IDs don't accumulate.
 	c.mu.Lock()
-	newPrevNet := make(map[string]netSample, len(ctrs))
-	for _, ctr := range ctrs {
-		if v, ok := c.prevNet[ctr.ID]; ok {
-			newPrevNet[ctr.ID] = v
-		}
-	}
-	c.prevNet = newPrevNet
+	maps.DeleteFunc(c.prev, func(id string, _ sample) bool {
+		return !slices.ContainsFunc(ctrs, func(ctr container.Summary) bool { return ctr.ID == id })
+	})
 	c.mu.Unlock()
 
 	return results, nil
 }
 
 func (c *Client) fillStats(ctx context.Context, info *ContainerInfo, id string) {
-	// Without the previous sample Docker leaves precpu_stats empty and every CPU percentage is wrong.
-	resp, err := c.cli.ContainerStats(ctx, id, client.ContainerStatsOptions{IncludePreviousSample: true})
+	// One-shot: Docker answers right away. With IncludePreviousSample it waits for a second
+	// sample for every container, which with many containers took longer than the poll itself.
+	resp, err := c.cli.ContainerStats(ctx, id, client.ContainerStatsOptions{})
 	if err != nil {
 		log.Printf("docker: stats unavailable for %s: %v", info.Name, err)
 		return
@@ -246,57 +246,69 @@ func (c *Client) fillStats(ctx context.Context, info *ContainerInfo, id string) 
 
 	var s containerStatsJSON
 	if err := json.NewDecoder(resp.Body).Decode(&s); err != nil {
+		log.Printf("docker: unreadable stats for %s: %v", info.Name, err)
 		return
 	}
 
-	// CPU — Docker provides both current and previous snapshot in a single non-streaming call
-	cpuDelta := float64(s.CPUStats.CPUUsage.TotalUsage - s.PreCPUStats.CPUUsage.TotalUsage)
-	sysDelta := float64(s.CPUStats.SystemCPUUsage - s.PreCPUStats.SystemCPUUsage)
-	numCPUs := s.CPUStats.OnlineCPUs
-	if numCPUs == 0 {
-		numCPUs = 1
-	}
-	if sysDelta > 0 {
-		info.CPUPercent = roundutil.Round(cpuDelta/sysDelta*float64(numCPUs)*100, 1)
-	}
-
-	// Memory — subtract inactive file cache (correct for both cgroups v1 and v2)
-	memUsed := s.MemoryStats.Usage
-	if v, ok := s.MemoryStats.Stats["inactive_file"]; ok && v < memUsed {
-		memUsed -= v
-	} else if v, ok := s.MemoryStats.Stats["cache"]; ok && v < memUsed {
-		memUsed -= v
-	}
-	info.MemUsedMB = roundutil.Round(float64(memUsed)/1024/1024, 1)
-	info.MemLimitMB = roundutil.Round(float64(s.MemoryStats.Limit)/1024/1024, 1)
-	if s.MemoryStats.Limit > 0 {
-		info.MemPercent = roundutil.Round(float64(memUsed)/float64(s.MemoryStats.Limit)*100, 1)
-	}
-
-	// Network — sum across all interfaces, compute bytes/sec from this
-	// container's own previous snapshot. Bytes and timestamp are captured
-	// and stored together (not a shared batch-level timestamp), so an
-	// overlapping ListContainers call for a different container -- or even
-	// this same one -- can never pair one snapshot's bytes with another
-	// snapshot's time.
-	var totalRx, totalTx uint64
-	for _, iface := range s.Networks {
-		totalRx += iface.RxBytes
-		totalTx += iface.TxBytes
-	}
-	now := time.Now()
-
+	cur := s.sample(time.Now())
 	c.mu.Lock()
-	prev, hasPrev := c.prevNet[id]
-	c.prevNet[id] = netSample{rx: totalRx, tx: totalTx, at: now}
+	prev := c.prev[id]
+	c.prev[id] = cur
 	c.mu.Unlock()
 
-	if hasPrev {
-		if elapsed := now.Sub(prev.at).Seconds(); elapsed > 0 {
-			info.NetRxBytesS = roundutil.Round(float64(totalRx-prev.rx)/elapsed, 0)
-			info.NetTxBytesS = roundutil.Round(float64(totalTx-prev.tx)/elapsed, 0)
-		}
+	s.fillMemory(info)
+	fillRates(info, prev, cur)
+}
+
+func (s *containerStatsJSON) sample(at time.Time) sample {
+	cur := sample{cpu: s.CPUStats.CPUUsage.TotalUsage, systemCPU: s.CPUStats.SystemCPUUsage, cpus: max(s.CPUStats.OnlineCPUs, 1), at: at}
+	for _, iface := range s.Networks {
+		cur.rx += iface.RxBytes
+		cur.tx += iface.TxBytes
 	}
+	return cur
+}
+
+func (s *containerStatsJSON) fillMemory(info *ContainerInfo) {
+	// Subtract inactive file cache (correct for both cgroups v1 and v2)
+	used := s.MemoryStats.Usage
+	if v, ok := s.MemoryStats.Stats["inactive_file"]; ok && v < used {
+		used -= v
+	} else if v, ok := s.MemoryStats.Stats["cache"]; ok && v < used {
+		used -= v
+	}
+	if s.MemoryStats.Limit == 0 {
+		return // the container stopped in the meantime
+	}
+	info.MemUsedMB = new(roundutil.Round(float64(used)/1024/1024, 1))
+	info.MemLimitMB = new(roundutil.Round(float64(s.MemoryStats.Limit)/1024/1024, 1))
+	info.MemPercent = new(roundutil.Round(float64(used)/float64(s.MemoryStats.Limit)*100, 1))
+}
+
+// fillRates computes CPU and network use between two samples of the same container.
+func fillRates(info *ContainerInfo, prev, cur sample) {
+	elapsed := cur.at.Sub(prev.at)
+	if elapsed <= 0 || elapsed > maxSampleAge {
+		return
+	}
+	// Counters start again from 0 when a container restarts
+	if cur.cpu >= prev.cpu && cur.systemCPU > prev.systemCPU {
+		info.CPUPercent = new(roundutil.Round(float64(cur.cpu-prev.cpu)/float64(cur.systemCPU-prev.systemCPU)*float64(cur.cpus)*100, 1))
+	}
+	if cur.rx >= prev.rx && cur.tx >= prev.tx {
+		info.NetRxBytesS = new(roundutil.Round(float64(cur.rx-prev.rx)/elapsed.Seconds(), 0))
+		info.NetTxBytesS = new(roundutil.Round(float64(cur.tx-prev.tx)/elapsed.Seconds(), 0))
+	}
+}
+
+// HostName returns the name of the machine Docker runs on, or "" when unknown.
+func (c *Client) HostName(ctx context.Context) string {
+	res, err := c.cli.Info(ctx, client.InfoOptions{})
+	if err != nil {
+		log.Printf("docker: host name unavailable: %v", err)
+		return ""
+	}
+	return res.Info.Name
 }
 
 func (c *Client) Close() {
@@ -309,4 +321,3 @@ func parseUptime(status string) string {
 	}
 	return "stopped"
 }
-
