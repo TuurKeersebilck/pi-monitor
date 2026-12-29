@@ -31,6 +31,7 @@
   // from text the user is typing here
   let savedBg = ''
   let savedBlur = 0
+  let revision = 0
 
   // A new object whenever colors change, so the charts know to redraw
   let chartColors = $derived({ theme, darkMode })
@@ -52,6 +53,9 @@
 
   // Also runs when the config was changed elsewhere: another browser or the API
   function applyConfig(cfg) {
+    if (cfg.revision < revision) return // an older config that arrived late
+    revision = cfg.revision
+
     services = cfg.services ?? []
 
     const bg = cfg.background ?? ''
@@ -103,7 +107,13 @@
   function connect() {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     ws = new WebSocket(`${protocol}//${location.host}/ws`)
-    ws.onopen = () => { connected = true }
+    ws.onopen = () => {
+      connected = true
+      // Catch up on changes made while disconnected. From 0, because a restored
+      // config can have a lower revision.
+      revision = 0
+      loadConfig()
+    }
     ws.onmessage = (e) => {
       const data = JSON.parse(e.data)
       if (data.system) {
@@ -159,9 +169,12 @@
 
   // ── Services ──────────────────────────────────────────────────────────────
 
-  function onServicesChange(updated) {
-    services = updated
-    saveConfig({ services })
+  // Takes a function that changes the list, and gives it the latest one: a tab
+  // with an old list must not undo what was changed elsewhere
+  async function onServicesChange(change) {
+    await loadConfig()
+    services = change(services)
+    await saveConfig({ services })
   }
 
   // ── Background ────────────────────────────────────────────────────────────
@@ -175,7 +188,7 @@
       return
     }
     if (value.startsWith('http') || value.startsWith('/') || value.startsWith('data:')) {
-      layer.style.backgroundImage = `url(${value})`
+      layer.style.backgroundImage = `url(${JSON.stringify(value)})`
       layer.style.backgroundColor = ''
     } else {
       layer.style.backgroundImage = ''
@@ -739,14 +752,14 @@
     font-weight: 600;
     padding: 0.25rem 0.65rem;
     border-radius: 999px;
-    background: rgba(255,59,48,0.1);
-    color: #ff3b30;
+    background: color-mix(in srgb, var(--red) 10%, transparent);
+    color: var(--red);
     white-space: nowrap;
   }
 
   .conn-badge.online {
-    background: rgba(52,199,89,0.12);
-    color: #34c759;
+    background: color-mix(in srgb, var(--green) 12%, transparent);
+    color: var(--green);
   }
 
   .conn-dot {
@@ -799,7 +812,7 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: #34c759;
+    background: var(--green);
     display: inline-block;
     flex-shrink: 0;
   }

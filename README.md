@@ -60,7 +60,7 @@ Immich integration is optional — if `IMMICH_URL` or `IMMICH_API_KEY` are not s
 docker compose up -d
 ```
 
-The dashboard will be available on port `8080`. If you use a reverse proxy (Nginx Proxy Manager, Traefik, Caddy), point it there.
+The dashboard will be available on port `8080`. If you use a reverse proxy (Nginx Proxy Manager, Traefik, Caddy), point it there. It has to pass on the original `Host` header, which these three do by default.
 
 > **Note:** The `group_add` GID in `docker-compose.yml` is the Docker socket group GID on Raspberry Pi OS (`991`). Check yours with `stat -c '%g' /var/run/docker.sock` and update if different.
 
@@ -114,7 +114,7 @@ curl -X PATCH https://dashboard.example.com/api/v1/appearance \
   -d '{"light": {"accent": "#0f766e"}, "dark": {"accent": "#2dd4bf"}}'
 ```
 
-Don't like the result? **Settings → Custom styling → Reset** brings back the built-in look.
+Don't like the result? **Settings → Custom styling → Reset** brings back the built-in look. If the styling made that button unreachable, use `curl -X DELETE https://dashboard.example.com/api/theme`.
 
 > **Security:** the token only protects `/api/v1`. The dashboard itself has no login, so anyone who can open it can edit links and the background, as before. Keep it on a trusted network or behind a proxy with authentication. The API can't start, stop or change containers.
 

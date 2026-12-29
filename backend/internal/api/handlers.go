@@ -15,12 +15,9 @@ import (
 	"github.com/tuurk/dashboard/internal/ws"
 )
 
-var upgrader = websocket.Upgrader{
-	CheckOrigin: func(r *http.Request) bool {
-		// Safe since we're LAN only behind Caddy
-		return true
-	},
-}
+// The default origin check stays on: without it any website open in a browser on
+// the LAN could read the dashboard's data.
+var upgrader = websocket.Upgrader{}
 
 type Handler struct {
 	hub        *ws.Hub
@@ -42,12 +39,14 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux, staticDir string) {
 		w.Write([]byte("ok"))
 	})
 
-	mux.HandleFunc("/api/config", h.handleConfig)
-	mux.HandleFunc("DELETE /api/theme", h.handleResetTheme)
-	mux.HandleFunc("/api/upload", h.handleUpload)
+	// These have no login, so at least keep other websites from using them.
+	sameOrigin := http.NewCrossOriginProtection()
+	mux.Handle("/api/config", sameOrigin.Handler(http.HandlerFunc(h.handleConfig)))
+	mux.Handle("DELETE /api/theme", sameOrigin.Handler(http.HandlerFunc(h.handleResetTheme)))
+	mux.Handle("/api/upload", sameOrigin.Handler(http.HandlerFunc(h.handleUpload)))
 	h.registerV1(mux)
 
-	mux.Handle("/uploads/", http.StripPrefix("/uploads/", http.FileServer(http.Dir(h.uploadsDir))))
+	mux.Handle("/uploads/", inertFiles(http.StripPrefix("/uploads/", http.FileServer(http.Dir(h.uploadsDir)))))
 	mux.Handle("/", http.FileServer(http.Dir(staticDir)))
 }
 
@@ -70,6 +69,16 @@ func (h *Handler) handleWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+}
+
+// inertFiles keeps scripts in uploaded HTML or SVG files from running when
+// someone opens them. Images on the dashboard are not affected.
+func inertFiles(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // writeJSON sets the JSON content type and encodes v to w.
@@ -145,7 +154,7 @@ func (h *Handler) updateConfig(fn func(*config.Config) error) (*config.Config, e
 	if err != nil {
 		return nil, err
 	}
-	h.hub.BroadcastConfig(cfg)
+	go h.hub.BroadcastConfig(cfg) // a browser that stopped responding must not hold up the request
 	return cfg, nil
 }
 

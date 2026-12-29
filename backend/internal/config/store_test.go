@@ -74,6 +74,27 @@ func TestFailedUpdateSavesNothing(t *testing.T) {
 	}
 }
 
+func TestRevisionFollowsChanges(t *testing.T) {
+	s, _ := newStore(t, "")
+	set := func(bg string) int64 {
+		cfg, err := s.Update(func(c *Config) error { c.Background = bg; return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg.Revision
+	}
+	first := set("red")
+	if again := set("red"); again != first {
+		t.Errorf("revision went from %d to %d without a change", first, again)
+	}
+	if next := set("blue"); next != first+1 {
+		t.Errorf("got revision %d after %d", next, first)
+	}
+	if cfg, _ := s.Load(); cfg.Revision != first+1 {
+		t.Errorf("revision was not saved: %d", cfg.Revision)
+	}
+}
+
 func TestConcurrentUpdatesAllLand(t *testing.T) {
 	s, _ := newStore(t, "")
 	var wg sync.WaitGroup

@@ -129,6 +129,9 @@ func TestServices(t *testing.T) {
 	s.do("DELETE", aPath, "", 404)
 	s.do("PATCH", aPath, `{"name":"x"}`, 404)
 
+	s.do("DELETE", "/api/v1/services/"+s.do("POST", "/api/v1/services", `{"name":"`+strings.Repeat("日", 100)+`","url":"http://x"}`, 201)["id"].(string), "", 204)
+	s.do("POST", "/api/v1/services", `{"name":"`+strings.Repeat("日", 101)+`","url":"http://x"}`, 400)
+
 	for _, body := range []string{
 		``, `[]`, `{"name":"x"}`, `{"url":"http://x"}`, `{"name":" ","url":"http://x"}`,
 		`{"name":"x","url":"javascript:alert(1)"}`, `{"name":"x","url":"x.example.com"}`,
@@ -226,6 +229,54 @@ func TestUIConfigEndpoint(t *testing.T) {
 	}
 	if got = s.do("DELETE", "/api/theme", "", 200); got["theme"] != nil || got["background"] != "#123456" {
 		t.Fatalf("unexpected reset: %v", got)
+	}
+}
+
+// The UI endpoints have no login, so another website must not be able to use them
+// through the browser of someone who can reach the dashboard.
+func TestOtherWebsitesAreRefused(t *testing.T) {
+	s := newServer(t, testToken, fakeDocker{})
+	send := func(method, path string, headers map[string]string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(`{}`))
+		req.Host = "dash.example.com"
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		s.mux.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, target := range [][2]string{{"POST", "/api/config"}, {"DELETE", "/api/theme"}, {"POST", "/api/upload"}} {
+		for _, h := range []map[string]string{
+			{"Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"},
+			{"Origin": "http://evil.example"}, // over plain http browsers leave out Sec-Fetch-Site
+		} {
+			if code := send(target[0], target[1], h); code != http.StatusForbidden {
+				t.Errorf("%v %v: got %d, want 403", target, h, code)
+			}
+		}
+	}
+	for _, h := range []map[string]string{
+		{"Sec-Fetch-Site": "same-origin", "Origin": "https://dash.example.com"},
+		{"Origin": "http://dash.example.com"},
+		{}, // not a browser
+	} {
+		if code := send("POST", "/api/config", h); code != http.StatusOK {
+			t.Errorf("own page with %v: got %d, want 200", h, code)
+		}
+	}
+	if code := send("GET", "/ws", map[string]string{
+		"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+		"Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Origin": "https://evil.example",
+	}); code != http.StatusForbidden {
+		t.Errorf("websocket from another website: got %d, want 403", code)
+	}
+}
+
+func TestUploadsAreInert(t *testing.T) {
+	rec := newServer(t, "", fakeDocker{}).raw("GET", "/uploads/x.html", "", "")
+	if !strings.HasPrefix(rec.Header().Get("Content-Security-Policy"), "sandbox;") || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("missing headers: %v", rec.Header())
 	}
 }
 

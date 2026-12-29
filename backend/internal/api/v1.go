@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tuurk/dashboard/internal/config"
 	"github.com/tuurk/dashboard/internal/docker"
@@ -162,7 +163,7 @@ type serviceInput struct {
 func (in serviceInput) apply(s *config.Service) error {
 	if in.Name != nil {
 		s.Name = strings.TrimSpace(*in.Name)
-		if s.Name == "" || len(s.Name) > 100 {
+		if s.Name == "" || utf8.RuneCountInString(s.Name) > 100 {
 			return badRequest("name must be 1 to 100 characters")
 		}
 	}
@@ -318,7 +319,7 @@ func (h *Handler) updateContainer(r *http.Request) (any, error) {
 	if in.URL != nil && *in.URL != "" && !isWebURL(*in.URL) {
 		return nil, badRequest("url must be a full http:// or https:// URL, or empty to remove it")
 	}
-	if in.Group != nil && len(*in.Group) > 100 {
+	if in.Group != nil && utf8.RuneCountInString(*in.Group) > 100 {
 		return nil, badRequest("group must be at most 100 characters")
 	}
 
@@ -420,7 +421,7 @@ func (h *Handler) updateAppearance(r *http.Request) (any, error) {
 		return nil, err
 	}
 
-	if in.Title != nil && len(*in.Title) > 100 {
+	if in.Title != nil && utf8.RuneCountInString(*in.Title) > 100 {
 		return nil, badRequest("title must be at most 100 characters")
 	}
 	if in.Mode != nil && !slices.Contains([]string{"", "light", "dark"}, *in.Mode) {
@@ -483,7 +484,7 @@ func checkTokens(field string, tokens map[string]*string) error {
 // checkCSSValue rejects text that can't be a single CSS value. It doesn't
 // check that the value means something: browsers ignore the ones that don't.
 func checkCSSValue(value string) error {
-	if len(value) > 200 {
+	if utf8.RuneCountInString(value) > 200 {
 		return errors.New("value must be at most 200 characters")
 	}
 	if strings.ContainsAny(value, ";{}<>\n") {

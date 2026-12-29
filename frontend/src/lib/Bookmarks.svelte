@@ -1,5 +1,5 @@
 <script>
-  /** @type {{ services: Array, onchange: (s: Array) => void }} */
+  /** @type {{ services: Array, onchange: (change: (services: Array) => Array) => void }} */
   let { services, onchange } = $props()
 
   let showDialog = $state(false)
@@ -29,18 +29,17 @@
     const url = form.url.trim()
     if (!name || !url) { error = 'Name and URL are required.'; return }
     const saved = { name, url, icon: form.icon.trim() }
-    if (editId !== null && services.some(s => s.id === editId)) {
-      onchange(services.map(s => s.id === editId ? { ...saved, id: editId } : s))
-    } else {
-      onchange([...services, saved]) // the server assigns the ID
-    }
+    const id = editId
+    onchange(list => id !== null && list.some(s => s.id === id)
+      ? list.map(s => s.id === id ? { ...saved, id } : s)
+      : [...list, saved]) // the server assigns the ID
     form = { name: '', url: '', icon: '' }
     error = ''
     showDialog = false
   }
 
-  function remove(service) {
-    onchange(services.filter(s => s.id !== service.id))
+  function remove({ id }) {
+    onchange(list => list.filter(s => s.id !== id))
   }
 
   async function handleIconFile(e) {
@@ -261,7 +260,7 @@
 
   .tile-menu-item:hover { background: var(--pill); }
 
-  .tile-menu-item.danger { color: #ff3b30; }
+  .tile-menu-item.danger { color: var(--red); }
 
   .card {
     display: flex;
@@ -458,7 +457,7 @@
   .clear-icon {
     background: none;
     border: none;
-    color: #ff3b30;
+    color: var(--red);
     font-size: 0.75rem;
     font-weight: 600;
     cursor: pointer;
@@ -467,7 +466,7 @@
     width: fit-content;
   }
 
-  .error { font-size: 0.8rem; color: #ff3b30; margin: 0; }
+  .error { font-size: 0.8rem; color: var(--red); margin: 0; }
 
   .actions { display: flex; gap: 0.75rem; justify-content: flex-end; margin-top: 0.25rem; }
 

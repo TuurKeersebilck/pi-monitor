@@ -56,6 +56,7 @@ func (o ContainerOverride) Resolve(labelURL, labelGroup string) (url, group stri
 }
 
 type Config struct {
+	Revision       int64                        `json:"revision"` // goes up with every change, so browsers can ignore an older config that arrives late
 	Services       []Service                    `json:"services"`
 	Background     string                       `json:"background"`
 	BackgroundBlur float64                      `json:"background_blur"`
@@ -111,6 +112,10 @@ func (s *Store) Update(fn func(*Config) error) (*Config, error) {
 	}
 	if bytes.Equal(data, old) {
 		return cfg, nil
+	}
+	cfg.Revision++
+	if data, err = json.MarshalIndent(cfg, "", "  "); err != nil {
+		return nil, err
 	}
 
 	// Write to a temp file first: a crash halfway must not leave a truncated config.
