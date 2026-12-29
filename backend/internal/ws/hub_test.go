@@ -6,6 +6,7 @@ import (
 
 	"github.com/tuurk/dashboard/internal/config"
 	"github.com/tuurk/dashboard/internal/docker"
+	"github.com/tuurk/dashboard/internal/system"
 )
 
 func TestApplyOverrides(t *testing.T) {
@@ -26,5 +27,20 @@ func TestEmptyContainerListIsSent(t *testing.T) {
 	}
 	if none, _ := json.Marshal(Payload{}); string(none) != `{}` {
 		t.Errorf("got %s", none)
+	}
+}
+
+func TestHostInfo(t *testing.T) {
+	inContainer := system.SysInfo{Hostname: "d50435f9f53f", IP: "172.19.0.4", Uptime: "1d"}
+	onHost := system.SysInfo{Hostname: "pi5", IP: "192.168.1.10", Uptime: "1d"}
+
+	if got := hostInfo(inContainer, "pi5"); got != (system.SysInfo{Hostname: "pi5", Uptime: "1d"}) {
+		t.Errorf("in a container: got %+v", got)
+	}
+	if got := hostInfo(onHost, "pi5"); got != onHost {
+		t.Errorf("with host networking: got %+v", got)
+	}
+	if got := hostInfo(inContainer, ""); got != inContainer {
+		t.Errorf("Docker unavailable: got %+v", got)
 	}
 }

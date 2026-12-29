@@ -224,7 +224,7 @@
         "properties": {
           "title": { "type": "string", "maxLength": 100, "description": "Name in the header and browser tab. Empty is \"Pi Dashboard\"." },
           "mode": { "type": "string", "enum": ["", "light", "dark"], "description": "Default mode. Browsers where the dark mode toggle was ever used keep their own choice." },
-          "background": { "type": "string", "description": "Page background: image URL, /uploads/ path or CSS color. Covers the bg token. Empty for none." },
+          "background": { "type": "string", "description": "Page background: image URL, /uploads/ path or CSS color. Covers the bg token. Empty for none. On an image, section headings are always white, and card-bg is less transparent unless you set it." },
           "background_blur": { "type": "number", "minimum": 0, "maximum": 30, "description": "Blur of the background in pixels." },
           "light": { "$ref": "#/components/schemas/Tokens" },
           "dark": { "$ref": "#/components/schemas/Tokens" },

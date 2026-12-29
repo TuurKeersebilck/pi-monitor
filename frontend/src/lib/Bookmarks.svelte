@@ -9,6 +9,7 @@
   let error = $state('')
   let uploading = $state(false)
   let openMenu = $state(null)
+  let brokenIcons = $state({}) // by address
 
   function openDialog() {
     form = { name: '', url: '', icon: '' }
@@ -26,8 +27,10 @@
 
   function saveService() {
     const name = form.name.trim()
-    const url = form.url.trim()
+    let url = form.url.trim()
     if (!name || !url) { error = 'Name and URL are required.'; return }
+    // Without this, "pi.local:8096" would be a link to a page on the dashboard itself
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) url = 'http://' + url
     const saved = { name, url, icon: form.icon.trim() }
     const id = editId
     onchange(list => id !== null && list.some(s => s.id === id)
@@ -50,6 +53,7 @@
       const fd = new FormData()
       fd.append('file', file)
       const res = await fetch('/api/upload', { method: 'POST', body: fd })
+      if (!res.ok) throw new Error(await res.text())
       const { url } = await res.json()
       form.icon = url
     } catch {
@@ -72,12 +76,11 @@
   }
 
   function handleKey(e) {
-    if (e.key === 'Escape') {
-      if (openMenu !== null) { openMenu = null; return }
-      showDialog = false
-      return
-    }
-    if (e.key === 'Enter' && showDialog) saveService()
+    if (e.key === 'Escape') openMenu = null
+  }
+
+  function modal(dialog) {
+    dialog.showModal()
   }
 </script>
 
@@ -85,6 +88,7 @@
 
 <div class="grid">
   {#each services as service (service.id ?? service.name)}
+    {@const showLetter = !service.icon || brokenIcons[service.icon]}
     <div class="wrap">
       <button
         class="menu-btn"
@@ -103,16 +107,17 @@
           <button class="tile-menu-item danger" onclick={() => { openMenu = null; remove(service) }}>Delete</button>
         </div>
       {/if}
-      <a class="card" href={service.url} target="_blank" rel="noopener noreferrer">
-        <div class="icon-box" style={service.icon ? '' : `background:${letterColor(service.name)}`}>
-          {#if !service.icon}
+      <a class="card" href={service.url} target="_blank" rel="noopener noreferrer" title={service.name}>
+        <div class="icon-box" style={showLetter ? `background:${letterColor(service.name)}` : ''}>
+          {#if showLetter}
             <span class="letter">{(service.name?.[0] ?? '?').toUpperCase()}</span>
           {/if}
           <img
             src={iconSrc(service)}
             alt=""
             class="icon-img"
-            onerror={(e) => e.currentTarget.style.display = 'none'}
+            onload={(e) => e.currentTarget.style.display = ''}
+            onerror={(e) => { e.currentTarget.style.display = 'none'; brokenIcons[service.icon] = true }}
           />
         </div>
         <span class="name">{service.name}</span>
@@ -131,9 +136,16 @@
 </div>
 
 {#if showDialog}
-  <div class="overlay" role="presentation" onclick={() => showDialog = false} onkeydown={(e) => { if (e.key === 'Escape') showDialog = false }}>
-    <div class="dialog" role="dialog" aria-modal="true" aria-label={editId !== null ? 'Edit service' : 'Add service'} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-      <h3 class="dialog-title">{editId !== null ? 'Edit Service' : 'Add Service'}</h3>
+  <!-- A real dialog element: takes focus, keeps it inside and closes on Escape -->
+  <dialog
+    class="dialog"
+    aria-labelledby="svc-dialog-title"
+    use:modal
+    onclose={() => showDialog = false}
+    onpointerdown={(e) => { if (e.target === e.currentTarget) showDialog = false }}
+  >
+    <form novalidate onsubmit={(e) => { e.preventDefault(); saveService() }}>
+      <h3 class="dialog-title" id="svc-dialog-title">{editId !== null ? 'Edit Service' : 'Add Service'}</h3>
 
       <div class="field">
         <label class="field-label" for="svc-name">Name</label>
@@ -146,11 +158,11 @@
       </div>
 
       <div class="field">
-        <label class="field-label" for="svc-icon-url">Icon <span class="optional">optional — leave blank to auto-detect</span></label>
+        <label class="field-label" for="svc-icon-url">Icon <span class="optional">optional, leave blank to auto-detect</span></label>
         <div class="icon-pick">
           <div class="icon-preview-box">
             {#if form.icon}
-              <img src={form.icon} alt="" style="width:100%;height:100%;object-fit:contain;border-radius:10px" onerror={(e) => e.currentTarget.style.opacity='0.2'} />
+              <img src={form.icon} alt="" style="width:100%;height:100%;object-fit:contain;border-radius:10px" onload={(e) => e.currentTarget.style.opacity=''} onerror={(e) => e.currentTarget.style.opacity='0.2'} />
             {:else}
               <svg viewBox="0 0 24 24" fill="none" stroke="#aeaeb2" stroke-width="1.5" width="22" height="22">
                 <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
@@ -163,13 +175,13 @@
                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                 <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
               </svg>
-              {uploading ? 'Uploading…' : 'Upload PNG'}
+              {uploading ? 'Uploading…' : 'Upload image'}
               <input type="file" accept="image/*" onchange={handleIconFile} disabled={uploading} style="display:none" />
             </label>
             <span class="icon-or">or paste URL</span>
             <input id="svc-icon-url" class="field-input icon-url" type="text" bind:value={form.icon} placeholder="https://example.com/icon.png" autocomplete="off" />
             {#if form.icon}
-              <button class="clear-icon" onclick={() => form.icon = ''}>Clear</button>
+              <button type="button" class="clear-icon" onclick={() => form.icon = ''}>Clear</button>
             {/if}
           </div>
         </div>
@@ -178,11 +190,11 @@
       {#if error}<p class="error">{error}</p>{/if}
 
       <div class="actions">
-        <button class="btn-cancel" onclick={() => showDialog = false}>Cancel</button>
-        <button class="btn-add" onclick={saveService}>{editId !== null ? 'Save' : 'Add'}</button>
+        <button type="button" class="btn-cancel" onclick={() => showDialog = false}>Cancel</button>
+        <button type="submit" class="btn-add">{editId !== null ? 'Save' : 'Add'}</button>
       </div>
-    </div>
-  </div>
+    </form>
+  </dialog>
 {/if}
 
 <style>
@@ -217,9 +229,15 @@
     box-shadow: 0 1px 4px rgba(0,0,0,0.2);
   }
 
+  /* Larger area to click or tap than the button looks */
+  .menu-btn::after { content: ''; position: absolute; inset: -8px; }
+
   .menu-btn:hover { background: rgba(0,0,0,0.65); }
 
   .wrap:hover .menu-btn, .menu-btn:focus-visible { opacity: 1; }
+
+  /* Touch screens can't hover */
+  @media (hover: none) { .menu-btn { opacity: 1; } }
 
   .menu-backdrop {
     position: fixed;
@@ -267,7 +285,7 @@
     flex-direction: column;
     align-items: center;
     gap: 8px;
-    padding: 14px 8px 12px;
+    padding: 14px 5px 12px;
     background: var(--card-bg);
     backdrop-filter: blur(20px) saturate(1.6);
     -webkit-backdrop-filter: blur(20px) saturate(1.6);
@@ -320,7 +338,7 @@
     color: var(--text);
     text-align: center;
     line-height: 1.3;
-    max-width: 84px;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -328,12 +346,16 @@
 
   .name.muted { color: var(--text-3); }
 
+  /* This card has no background of its own to keep it readable on a photo */
+  :global(.wallpaper) .add-card { background: rgba(0, 0, 0, 0.35); border-color: rgba(255, 255, 255, 0.45); }
+  :global(.wallpaper) .add-card :is(.name, .add-icon) { color: #fff; }
+
   .add-card {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 8px;
-    padding: 14px 8px 12px;
+    padding: 14px 5px 12px;
     background: transparent;
     border: 1.5px dashed var(--border);
     border-radius: 18px;
@@ -359,27 +381,25 @@
   .add-card:hover .add-icon { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); }
 
   /* Dialog */
-  .overlay {
-    position: fixed;
-    inset: 0;
+  .dialog::backdrop {
     background: rgba(0,0,0,0.35);
     backdrop-filter: blur(6px);
     -webkit-backdrop-filter: blur(6px);
-    z-index: 100;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 1rem;
   }
 
   .dialog {
+    color: var(--text);
     background: var(--bg-elevated);
     border: 1px solid var(--card-border);
     border-radius: 24px;
-    padding: 1.75rem;
-    width: 100%;
+    padding: 0; /* on the form, so a click on the dialog itself is a click next to it */
+    width: calc(100% - 2rem);
     max-width: 380px;
     box-shadow: 0 24px 60px rgba(0, 0, 0, 0.25), 0 4px 16px rgba(0, 0, 0, 0.15);
+  }
+
+  .dialog form {
+    padding: 1.75rem;
     display: flex;
     flex-direction: column;
     gap: 1rem;
