@@ -4,7 +4,7 @@
   import { fade } from 'svelte/transition'
   import { onDestroy } from 'svelte'
   import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip, Legend } from 'chart.js'
-  import { fmtBytes, fmtBytesUnit, avg } from './format.js'
+  import { fmtBytes, fmtBytesUnit, fmtDuration, avg, thin } from './format.js'
   import { isDark, tooltipTheme, chartGridColor, makeGradient, tokenHex } from './chartTheme.js'
 
   Chart.register(LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip, Legend)
@@ -41,8 +41,6 @@
   let tempCanvas = $state()
   let netCanvas = $state()
   let cpuChart, ramChart, diskChart, tempChart, netChart
-
-  const MAX_POINTS = 120
 
   function chartTextColor() {
     return isDark() ? 'rgba(240,240,245,0.55)' : 'rgba(28,28,30,0.55)'
@@ -113,7 +111,7 @@
     if (opts.suffix) {
       options.scales.y.ticks.callback = (v) => v + opts.suffix
       options.plugins.tooltip.callbacks = {
-        label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y}${opts.suffix}`
+        label: (ctx) => `${ctx.dataset.label}: ${ctx.parsed.y.toFixed(1)}${opts.suffix}`
       }
     }
     return new Chart(canvas, {
@@ -194,7 +192,7 @@
     chart.update('none')
   }
 
-  let chartsReady = false
+  let chartsReady = $state(false)
 
   function destroyCharts() {
     cpuChart?.destroy(); cpuChart = null
@@ -208,53 +206,30 @@
   // Reinitialize charts every time the graph view mounts or the colors change
   $effect(() => {
     colors
-    if (view === 'graph') {
-      // Canvases just mounted — wait a frame then init
-      requestAnimationFrame(() => {
-        destroyCharts()
-        initCharts()
-        chartsReady = true
-        if (history.length > 0) {
-          updateChart(cpuChart, history.map(h => h.cpu?.usage_percent ?? 0))
-          updateChart(ramChart, history.map(h => h.ram?.usage_percent ?? 0))
-          updateChart(diskChart, history.map(h => h.disk?.usage_percent ?? 0))
-          updateChart(tempChart, history.map(h => h.temp?.cpu_temp_c ?? 0))
-          const tx = history.map(h => h.net?.tx_bytes_s ?? 0)
-          const rx = history.map(h => h.net?.rx_bytes_s ?? 0)
-          updateNetChart(netChart, tx, rx)
-        }
-      })
-    } else {
+    if (view !== 'graph') { destroyCharts(); return }
+    // Canvases just mounted: wait a frame, then init
+    const frame = requestAnimationFrame(() => {
       destroyCharts()
-    }
+      initCharts()
+      chartsReady = true
+    })
+    return () => cancelAnimationFrame(frame)
   })
 
-  // Update charts when history changes
+  // Fill the charts once they're ready and again on every new measurement
   $effect(() => {
-    if (!chartsReady || view !== 'graph') return
-    const h = history // track dependency
-    updateChart(cpuChart, h.map(d => d.cpu?.usage_percent ?? 0))
-    updateChart(ramChart, h.map(d => d.ram?.usage_percent ?? 0))
-    updateChart(diskChart, h.map(d => d.disk?.usage_percent ?? 0))
-    updateChart(tempChart, h.map(d => d.temp?.cpu_temp_c ?? 0))
-    const tx = h.map(d => d.net?.tx_bytes_s ?? 0)
-    const rx = h.map(d => d.net?.rx_bytes_s ?? 0)
-    updateNetChart(netChart, tx, rx)
+    if (!chartsReady) return
+    const series = (value) => thin(history.map(h => value(h) ?? 0))
+    updateChart(cpuChart, series(h => h.cpu?.usage_percent))
+    updateChart(ramChart, series(h => h.ram?.usage_percent))
+    updateChart(diskChart, series(h => h.disk?.usage_percent))
+    updateChart(tempChart, series(h => h.temp?.cpu_temp_c))
+    updateNetChart(netChart, series(h => h.net?.tx_bytes_s), series(h => h.net?.rx_bytes_s))
   })
 
-  let windowLabel = $derived(() => {
-    const s = history.length
-    if (s < 60) return `${s}s`
-    return `${Math.floor(s / 60)}m ${s % 60}s`
-  })
+  let windowLabel = $derived(fmtDuration(history.length))
 
-  onDestroy(() => {
-    cpuChart?.destroy()
-    ramChart?.destroy()
-    diskChart?.destroy()
-    tempChart?.destroy()
-    netChart?.destroy()
-  })
+  onDestroy(destroyCharts)
 </script>
 
 <!-- Shared SVG filter for ring glow (rendered once, invisible) -->
@@ -270,8 +245,8 @@
 <!-- Toggle -->
 <div class="top-bar">
   <div class="view-toggle card-surface">
-    <button class:active={view === 'gauge'} onclick={() => view = 'gauge'}>Gauge</button>
-    <button class:active={view === 'graph'} onclick={() => view = 'graph'}>Graph</button>
+    <button class:active={view === 'gauge'} aria-pressed={view === 'gauge'} onclick={() => view = 'gauge'}>Gauge</button>
+    <button class:active={view === 'graph'} aria-pressed={view === 'graph'} onclick={() => view = 'graph'}>Graph</button>
   </div>
 </div>
 
@@ -350,7 +325,7 @@
       <div class="chart-wrap"><canvas bind:this={cpuCanvas}></canvas></div>
       <div class="graph-footer">
         <span class="graph-meta">avg {avg(history.map(h => h.cpu?.usage_percent ?? 0)).toFixed(1)}%</span>
-        <span class="graph-meta dim">last {windowLabel()}</span>
+        <span class="graph-meta dim">last {windowLabel}</span>
       </div>
     </div>
 
@@ -362,7 +337,7 @@
       <div class="chart-wrap"><canvas bind:this={ramCanvas}></canvas></div>
       <div class="graph-footer">
         <span class="graph-meta">avg {avg(history.map(h => h.ram?.usage_percent ?? 0)).toFixed(1)}%</span>
-        <span class="graph-meta dim">{system.ram.used_mb} / {system.ram.total_mb} MB · {windowLabel()}</span>
+        <span class="graph-meta dim">{system.ram.used_mb} / {system.ram.total_mb} MB · {windowLabel}</span>
       </div>
     </div>
 
@@ -374,7 +349,7 @@
       <div class="chart-wrap"><canvas bind:this={diskCanvas}></canvas></div>
       <div class="graph-footer">
         <span class="graph-meta">avg {avg(history.map(h => h.disk?.usage_percent ?? 0)).toFixed(1)}%</span>
-        <span class="graph-meta dim">{system.disk.used_gb} / {system.disk.total_gb} GB · {windowLabel()}</span>
+        <span class="graph-meta dim">{system.disk.used_gb} / {system.disk.total_gb} GB · {windowLabel}</span>
       </div>
     </div>
 
@@ -387,7 +362,7 @@
         <div class="chart-wrap"><canvas bind:this={tempCanvas}></canvas></div>
         <div class="graph-footer">
           <span class="graph-meta">avg {avg(history.map(h => h.temp?.cpu_temp_c ?? 0)).toFixed(1)}°C</span>
-          <span class="graph-meta dim">cpu temp · {windowLabel()}</span>
+          <span class="graph-meta dim">cpu temp · {windowLabel}</span>
         </div>
       </div>
     {/if}
@@ -404,7 +379,7 @@
         <div class="chart-wrap"><canvas bind:this={netCanvas}></canvas></div>
         <div class="graph-footer">
           <span class="graph-meta" style="color:var(--green)">↑ avg {fmtBytes(avg(history.map(h => h.net?.tx_bytes_s ?? 0)))}</span>
-          <span class="graph-meta dim">{windowLabel()}</span>
+          <span class="graph-meta dim">{windowLabel}</span>
           <span class="graph-meta" style="color:var(--accent)">↓ avg {fmtBytes(avg(history.map(h => h.net?.rx_bytes_s ?? 0)))}</span>
         </div>
       </div>
@@ -428,7 +403,7 @@
   }
 
   .view-toggle button {
-    padding: 0.28rem 0.85rem;
+    padding: 0.4rem 0.85rem;
     border-radius: 7px;
     border: none;
     background: transparent;
@@ -450,12 +425,12 @@
   /* ── Gauges ── */
   .gauges {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(138px, 1fr));
     gap: 0.875rem;
   }
 
   .gauge-card {
-    padding: 1.5rem 1rem 1.25rem;
+    padding: 1.5rem 0.5rem 1.25rem;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -508,8 +483,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
-    width: 100%;
-    padding: 0 0.5rem;
+    width: fit-content;
   }
 
   .net-row {
@@ -601,6 +575,7 @@
 
   @media (max-width: 768px) {
     .gauges { grid-template-columns: repeat(2, 1fr); }
+    .net-card { grid-column: span 2; }
     .graphs { grid-template-columns: 1fr; }
     .graph-card--wide { grid-column: span 1; }
   }

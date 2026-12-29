@@ -6,8 +6,8 @@
   --bg: #f2f2f7;
   --bg-elevated: #ffffff;
   --text: #1c1c1e;
-  --text-2: #6c6c70;
-  --text-3: #aeaeb2;
+  --text-2: #55555a;
+  --text-3: #737378;
   --accent: #007AFF;
   --accent-hover: #0071e3;
   --green: #34c759;
@@ -32,8 +32,8 @@
   --bg: #0c0c0e;
   --bg-elevated: #1a1a1e;
   --text: #f0f0f5;
-  --text-2: #a0a0a8;
-  --text-3: #5e5e66;
+  --text-2: #b0b0b8;
+  --text-3: #8c8c94;
   --accent: #0A84FF;
   --accent-hover: #409cff;
   --green: #30d158;
@@ -52,6 +52,17 @@
   --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.4), 0 4px 20px rgba(0, 0, 0, 0.25);
   --card-shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.5), 0 8px 36px rgba(0, 0, 0, 0.35);
   --card-shine: rgba(255, 255, 255, 0.06);
+}
+
+/* On a background image, cards are less see-through so their text stays readable on any photo */
+.wallpaper {
+  --card-bg: rgba(255, 255, 255, 0.86);
+  --card-bg-hover: rgba(255, 255, 255, 0.94);
+}
+
+.dark.wallpaper {
+  --card-bg: rgba(20, 20, 24, 0.62);
+  --card-bg-hover: rgba(32, 32, 38, 0.72);
 }
 
 body {

@@ -1,7 +1,7 @@
 <script>
   import { onDestroy } from 'svelte'
   import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip } from 'chart.js'
-  import { fmtBytes, fmtMem, avg } from './format.js'
+  import { fmtBytes, fmtDuration, fmtMem, fmtPct, avg } from './format.js'
   import { isDark, tooltipTheme, chartGridColor, makeGradient, tokenHex } from './chartTheme.js'
   Chart.register(LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip)
 
@@ -116,31 +116,38 @@
     }
   }
 
-  // Create/recreate both charts when expanded row or colors change
+  let chartsReady = $state(false)
+
+  // Create/recreate both charts when their canvases or the colors change. The canvases
+  // also change when a container is recreated while its row is open.
   $effect(() => {
     colors
-    if (!expanded) { destroyCharts(); return }
-    requestAnimationFrame(() => {
-      if (SPARK_METRICS.some(m => !m.canvas)) return
+    chartsReady = false
+    if (SPARK_METRICS.some(m => !m.canvas)) { destroyCharts(); return }
+    const frame = requestAnimationFrame(() => {
       destroyCharts()
-      const hist = containerHistory[expanded] ?? []
-      for (const m of SPARK_METRICS) {
-        m.chart = makeSparkChart(m.canvas, m.label, m.color, hist.map(d => d[m.key] ?? 0))
-      }
+      for (const m of SPARK_METRICS) m.chart = makeSparkChart(m.canvas, m.label, m.color, [])
+      chartsReady = true
     })
+    return () => cancelAnimationFrame(frame)
   })
 
-  // Live-update both charts when history changes
+  // Fill both charts once they're ready and again on every new measurement
   $effect(() => {
-    if (!expanded || SPARK_METRICS.some(m => !m.chart)) return
+    if (!chartsReady) return
     const hist = containerHistory[expanded] ?? []
     for (const m of SPARK_METRICS) {
-      const data = hist.map(d => d[m.key] ?? 0)
-      m.chart.data.labels = data.map((_, i) => i)
-      m.chart.data.datasets[0].data = data
+      m.chart.data.labels = hist.map((_, i) => i)
+      m.chart.data.datasets[0].data = hist.map(d => d[m.key])
       m.chart.update('none')
     }
   })
+
+  // Average of what was measured, null when there is nothing yet
+  function avgOf(hist, key) {
+    const values = hist.map(d => d[key]).filter(v => v != null)
+    return values.length ? avg(values) : null
+  }
 
   onDestroy(destroyCharts)
 </script>
@@ -162,31 +169,38 @@
         onclick={() => c.running && toggle(c.name)}
         role={c.running ? 'button' : undefined}
         tabindex={c.running ? 0 : undefined}
-        onkeydown={(e) => c.running && e.key === 'Enter' && toggle(c.name)}
+        aria-expanded={c.running ? expanded === c.name : undefined}
+        onkeydown={(e) => {
+          if (!c.running || (e.key !== 'Enter' && e.key !== ' ')) return
+          e.preventDefault() // the space bar would scroll the page
+          toggle(c.name)
+        }}
       >
         <!-- Main row -->
         <div class="row-main">
           <span class="status-dot" class:running={c.running}></span>
 
-          <span class="container-name">{c.name}</span>
-          {#if c.url}
-            <a
-              class="container-link"
-              href={c.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              title="Open {c.name}"
-              aria-label="Open {c.name}"
-              onclick={(e) => e.stopPropagation()}
-              onkeydown={(e) => e.stopPropagation()}
-            >
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
-                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-                <polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
-              </svg>
-            </a>
-          {/if}
-          <span class="image-tag">{shortImage(c.image)}</span>
+          <div class="name-cell">
+            <span class="container-name" title={c.name}>{c.name}</span>
+            {#if c.url}
+              <a
+                class="container-link"
+                href={c.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                title="Open {c.name}"
+                aria-label="Open {c.name}"
+                onclick={(e) => e.stopPropagation()}
+                onkeydown={(e) => e.stopPropagation()}
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
+                  <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                  <polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
+                </svg>
+              </a>
+            {/if}
+          </div>
+          <span class="image-tag" title={c.image}>{shortImage(c.image)}</span>
 
           {#if c.running}
             <div class="bars">
@@ -199,9 +213,9 @@
                     style="width:{clamp(c.cpu_percent)}%;background:{barColor(c.cpu_percent) ?? 'var(--accent)'}"
                   ></div>
                 </div>
-                <span class="bar-val">{(c.cpu_percent || 0).toFixed(1)}%</span>
+                <span class="bar-val">{fmtPct(c.cpu_percent)}</span>
               </div>
-              <!-- RAM — shows % + amount used -->
+              <!-- RAM: shows % + amount used -->
               <div class="bar-item">
                 <span class="bar-label">RAM</span>
                 <div class="bar-track">
@@ -211,7 +225,7 @@
                   ></div>
                 </div>
                 <div class="bar-stat">
-                  <span class="bar-val">{(c.mem_percent || 0).toFixed(1)}%</span>
+                  <span class="bar-val">{fmtPct(c.mem_percent)}</span>
                   <span class="bar-sub">{fmtMem(c.mem_used_mb)}</span>
                 </div>
               </div>
@@ -221,15 +235,10 @@
               <span class="net-tx">↑ {fmtBytes(c.net_tx_bytes_s)}</span>
               <span class="net-rx">↓ {fmtBytes(c.net_rx_bytes_s)}</span>
             </div>
-          {:else}
-            <span class="stopped-text">stopped</span>
           {/if}
 
-          <span class="uptime-text">{c.uptime}</span>
-
-          {#if c.running}
-            <span class="chevron" class:open={expanded === c.name}>›</span>
-          {/if}
+          <span class="uptime-text" title={c.uptime}>{c.uptime}</span>
+          <span class="chevron" class:open={expanded === c.name}>{c.running ? '›' : ''}</span>
         </div>
 
         <!-- Expanded: avg stats + CPU and RAM sparklines side by side -->
@@ -239,15 +248,15 @@
             <div class="expand-avgs">
               <div class="avg-item">
                 <span class="avg-label">avg CPU</span>
-                <span class="avg-val" style="color:var(--accent)">{avg(hist.map(d => d.cpu_percent ?? 0)).toFixed(1)}%</span>
+                <span class="avg-val" style="color:var(--accent)">{fmtPct(avgOf(hist, 'cpu_percent'))}</span>
               </div>
               <div class="avg-divider"></div>
               <div class="avg-item">
                 <span class="avg-label">avg RAM</span>
-                <span class="avg-val" style="color:var(--green)">{avg(hist.map(d => d.mem_percent ?? 0)).toFixed(1)}%</span>
-                <span class="avg-sub">{fmtMem(avg(hist.map(d => d.mem_used_mb ?? 0)))}</span>
+                <span class="avg-val" style="color:var(--green)">{fmtPct(avgOf(hist, 'mem_percent'))}</span>
+                <span class="avg-sub">{fmtMem(avgOf(hist, 'mem_used_mb'))}</span>
               </div>
-              <span class="expand-pts">{hist.length} pts</span>
+              <span class="expand-pts">last {fmtDuration(hist.length ? hist.at(-1).ts - hist[0].ts : 0)}</span>
             </div>
             <div class="spark-row">
               <div class="spark-item">
@@ -331,16 +340,22 @@
 
   .status-dot.running { background: var(--green); }
 
+  /* Fixed widths, so the columns line up between rows */
+  .name-cell {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    width: 200px;
+    flex-shrink: 0;
+  }
+
   .container-name {
     font-size: 0.85rem;
     font-weight: 600;
     color: var(--text);
     white-space: nowrap;
-    min-width: 100px;
-    max-width: 160px;
     overflow: hidden;
     text-overflow: ellipsis;
-    flex-shrink: 0;
   }
 
   .container-link {
@@ -358,14 +373,14 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: 140px;
-    flex-shrink: 1;
+    width: 150px;
+    flex-shrink: 0;
   }
 
   /* Resource bars */
   .bars {
     display: flex;
-    gap: 0.75rem;
+    gap: 1.25rem;
     flex: 1;
     min-width: 0;
   }
@@ -374,7 +389,9 @@
     display: flex;
     align-items: center;
     gap: 0.4rem;
-    min-width: 120px;
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 220px;
   }
 
   .bar-label {
@@ -383,7 +400,7 @@
     color: var(--text-3);
     text-transform: uppercase;
     letter-spacing: 0.03em;
-    width: 26px;
+    width: 30px;
     flex-shrink: 0;
   }
 
@@ -407,6 +424,8 @@
     color: var(--text-2);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    min-width: 44px;
+    text-align: right;
   }
 
   /* RAM stat: % stacked above amount */
@@ -430,6 +449,7 @@
     display: flex;
     flex-direction: column;
     gap: 0.1rem;
+    width: 80px;
     flex-shrink: 0;
   }
 
@@ -443,16 +463,14 @@
   .net-tx { color: var(--green); }
   .net-rx { color: var(--accent); }
 
-  .stopped-text {
-    font-size: 0.72rem;
-    color: var(--text-3);
-    flex: 1;
-  }
-
   .uptime-text {
     font-size: 0.7rem;
     color: var(--text-3);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
+    width: 125px;
     flex-shrink: 0;
     margin-left: auto;
   }
@@ -460,6 +478,8 @@
   .chevron {
     font-size: 1.1rem;
     color: var(--text-3);
+    width: 8px;
+    text-align: center;
     flex-shrink: 0;
     transition: transform 0.2s ease;
     line-height: 1;
@@ -555,15 +575,21 @@
   }
 
   /* Responsive */
-  @media (max-width: 768px) {
+  @media (max-width: 1000px) {
     .image-tag { display: none; }
-    .bar-item { min-width: 90px; }
+  }
+
+  /* Two lines per container: name and uptime, with the bars below */
+  @media (max-width: 768px) {
+    .row-main { flex-wrap: wrap; row-gap: 0.4rem; }
+    .name-cell { flex: 1 1 0; width: auto; min-width: 0; }
+    .uptime-text { width: auto; }
+    .bars { order: 1; flex-basis: 100%; padding-left: calc(7px + 0.75rem); }
+    .bar-item { max-width: none; }
     .net-info { display: none; }
   }
 
   @media (max-width: 480px) {
-    .bars { gap: 0.4rem; }
-    .bar-item { min-width: 70px; }
     .spark-row { grid-template-columns: 1fr; }
   }
 </style>

@@ -36,9 +36,8 @@
   // A new object whenever colors change, so the charts know to redraw
   let chartColors = $derived({ theme, darkMode })
 
-  let hasWallpaper = $derived(
-    bgInput && (bgInput.startsWith('http') || bgInput.startsWith('/') || bgInput.startsWith('data:'))
-  )
+  let bgError = $state('')
+  let settingsWrap = $state()
 
   // ── Config ────────────────────────────────────────────────────────────────
 
@@ -179,20 +178,22 @@
 
   // ── Background ────────────────────────────────────────────────────────────
 
+  let shownBg = ''
+
   function applyBg(value) {
     const layer = document.getElementById('bg-layer')
     if (!layer) return
-    if (!value) {
-      layer.style.backgroundImage = ''
-      layer.style.backgroundColor = ''
-      return
-    }
-    if (value.startsWith('http') || value.startsWith('/') || value.startsWith('data:')) {
-      layer.style.backgroundImage = `url(${JSON.stringify(value)})`
-      layer.style.backgroundColor = ''
-    } else {
-      layer.style.backgroundImage = ''
-      layer.style.backgroundColor = value
+    shownBg = value
+    const isImage = /^(http|\/|data:)/.test(value)
+    layer.style.backgroundImage = isImage ? `url(${JSON.stringify(value)})` : ''
+    layer.style.backgroundColor = isImage ? '' : value
+
+    // Text on a photo gets its own colors, but only once there is a photo behind it
+    document.documentElement.classList.remove('wallpaper')
+    if (isImage) {
+      const img = new Image()
+      img.onload = () => { if (shownBg === value) document.documentElement.classList.add('wallpaper') }
+      img.src = value
     }
   }
 
@@ -200,27 +201,39 @@
     const layer = document.getElementById('bg-layer')
     if (!layer) return
     layer.style.filter = value > 0 ? `blur(${value}px)` : ''
+    // Blur fades out at the edges: keep those outside the screen
+    layer.style.inset = value > 0 ? `${-3 * value}px` : ''
   }
 
   async function handleBgFile(e) {
     const file = e.target.files?.[0]
     if (!file) return
     bgUploading = true
+    bgError = ''
     try {
       const fd = new FormData()
       fd.append('file', file)
       const res = await fetch('/api/upload', { method: 'POST', body: fd })
+      if (!res.ok) throw new Error(await res.text())
       const { url } = await res.json()
       bgInput = url
       applyBg(url)
       saveConfig({ background: url })
       showSettings = false
-    } catch {
-      console.error('Background upload failed')
+    } catch (e) {
+      console.error('Background upload failed:', e)
+      bgError = 'Upload failed.'
     } finally {
       bgUploading = false
       e.target.value = ''
     }
+  }
+
+  // Without applying: drop what was typed
+  function closeSettings() {
+    bgInput = savedBg
+    bgError = ''
+    showSettings = false
   }
 
   function saveBg() {
@@ -271,9 +284,14 @@
   })
 </script>
 
+<svelte:window
+  onpointerdown={(e) => { if (showSettings && !settingsWrap.contains(e.target)) closeSettings() }}
+  onkeydown={(e) => { if (showSettings && e.key === 'Escape') closeSettings() }}
+/>
+
 <div id="bg-layer"></div>
 
-<div class="app" class:has-wallpaper={hasWallpaper}>
+<div class="app">
   <header>
     <div class="header-left">
       <span class="brand">{theme.title || 'Pi Dashboard'}</span>
@@ -285,8 +303,8 @@
         <span class="clock-date">{date}</span>
       </div>
 
-      <div class="settings-wrap">
-        <button class="icon-btn" onclick={() => showSettings = !showSettings} title="Settings" aria-label="Settings">
+      <div class="settings-wrap" bind:this={settingsWrap}>
+        <button class="icon-btn" onclick={() => showSettings ? closeSettings() : showSettings = true} title="Settings" aria-label="Settings" aria-expanded={showSettings}>
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="17" height="17">
             <circle cx="12" cy="12" r="3"/>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
@@ -320,8 +338,8 @@
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
                   <polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
                 </svg>
-                Upload image
-                <input type="file" accept="image/*" onchange={handleBgFile} style="display:none" />
+                {bgUploading ? 'Uploading…' : 'Upload image'}
+                <input type="file" accept="image/*" onchange={handleBgFile} disabled={bgUploading} style="display:none" />
               </label>
               <span class="bg-or">or paste URL / color</span>
               <input
@@ -329,8 +347,9 @@
                 type="text"
                 bind:value={bgInput}
                 placeholder="https://… or #1a1a2e"
-                onkeydown={(e) => { if (e.key === 'Enter') saveBg(); if (e.key === 'Escape') showSettings = false }}
+                onkeydown={(e) => { if (e.key === 'Enter') saveBg() }}
               />
+              {#if bgError}<span class="bg-error">{bgError}</span>{/if}
               <div class="bg-actions">
                 <button class="bg-btn-clear" onclick={clearBg}>Clear</button>
                 <button class="bg-btn-apply" onclick={saveBg}>Apply</button>
@@ -398,7 +417,7 @@
       <div class="section-header">
         <div>
           <h2 class="section-heading">Services</h2>
-          <p class="section-sub">Hover a card to remove it</p>
+          <p class="section-sub">Use the ⋮ on a card to edit or delete it</p>
         </div>
       </div>
       <Bookmarks services={services} onchange={onServicesChange} />
@@ -418,7 +437,7 @@
         <div class="section-header">
           <div>
             <h2 class="section-heading">Docker</h2>
-            <p class="section-sub">Click a container to see its CPU history</p>
+            <p class="section-sub">Click a container to see its CPU and RAM history</p>
           </div>
         </div>
         <DockerList {containers} {containerHistory} colors={chartColors} />
@@ -434,36 +453,27 @@
     z-index: -1;
     background-size: cover;
     background-position: center;
-    background-attachment: fixed;
     background-color: var(--bg);
     transition: filter 0.3s ease;
-    margin: -8px;
-    padding: 8px;
   }
 
   .app { min-height: 100vh; display: flex; flex-direction: column; }
 
-  .has-wallpaper .brand,
-  .has-wallpaper .clock-time,
-  .has-wallpaper .section-heading {
-    text-shadow: 0 1px 8px rgba(0,0,0,0.5), 0 0 2px rgba(0,0,0,0.3);
+  /* Text straight on a photo, in both modes. Whatever sits on a card or the header follows the theme. */
+  :global(.wallpaper) .section-heading,
+  :global(.wallpaper) .section-sub,
+  :global(.wallpaper .group-name) {
+    color: #fff;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6), 0 0 14px rgba(0, 0, 0, 0.5);
   }
 
-  .has-wallpaper .clock-date,
-  .has-wallpaper .section-sub,
-  .has-wallpaper :global(.group-name),
-  .has-wallpaper :global(.group-count) {
-    text-shadow: 0 1px 4px rgba(0,0,0,0.4);
-  }
+  :global(.wallpaper) .section-sub .accent { color: inherit; font-weight: 700; }
 
-  .has-wallpaper .uptime-badge {
-    backdrop-filter: blur(12px) saturate(1.4);
-    -webkit-backdrop-filter: blur(12px) saturate(1.4);
-    background: color-mix(in srgb, var(--accent) 15%, transparent);
-    text-shadow: 0 1px 3px rgba(0,0,0,0.3);
+  :global(.wallpaper) .uptime-badge,
+  :global(.wallpaper .group-count) {
+    background: rgba(0, 0, 0, 0.45);
+    color: #fff;
   }
-
-  .has-wallpaper .conn-badge { text-shadow: 0 1px 3px rgba(0,0,0,0.3); }
 
   header {
     display: flex;
@@ -654,6 +664,8 @@
 
   .bg-input:focus { border-color: var(--accent); background: var(--card-bg); }
   .bg-input::placeholder { color: var(--text-3); }
+
+  .bg-error { font-size: 0.75rem; color: var(--red); }
 
   .bg-actions {
     display: flex;
@@ -852,5 +864,9 @@
   @media (max-width: 600px) {
     header { padding: 0 1rem; }
     .header-right-controls { gap: 0.4rem; }
+
+    /* Line the panel up with the header instead of the button, or it runs off a small screen */
+    .settings-wrap { position: static; }
+    .settings-panel { right: 1rem; width: min(300px, calc(100vw - 2rem)); }
   }
 </style>
