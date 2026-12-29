@@ -36,3 +36,12 @@ export function makeGradient(ctx, hex, height, topAlpha = 0.3) {
   grad.addColorStop(1, hexToRgba(hex, 0))
   return grad
 }
+
+const colorCtx = document.createElement('canvas').getContext('2d')
+
+// Current value of a color token as #rrggbb: a canvas can't use CSS variables.
+export function tokenHex(name, fallback) {
+  colorCtx.fillStyle = fallback
+  colorCtx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim() || fallback
+  return /^#[0-9a-f]{6}$/i.test(colorCtx.fillStyle) ? colorCtx.fillStyle : fallback
+}

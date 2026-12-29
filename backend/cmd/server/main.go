@@ -22,6 +22,7 @@ func main() {
 	staticDir := getenv("STATIC_DIR", "/app/frontend/dist")
 	listenAddr := getenv("LISTEN_ADDR", ":8080")
 	dataDir := getenv("DATA_DIR", "/app/data")
+	apiToken := getenv("API_TOKEN", "")
 
 	cfgStore, err := config.NewStore(dataDir)
 	if err != nil {
@@ -49,9 +50,15 @@ func main() {
 		log.Println("immich integration disabled (IMMICH_URL or IMMICH_API_KEY not set)")
 	}
 
-	hub := ws.NewHub(dockerClient, piholeClient, immichClient)
+	if apiToken != "" {
+		log.Println("assistant API enabled on /api/v1")
+	} else {
+		log.Println("assistant API disabled (API_TOKEN not set)")
+	}
 
-	handler := api.NewHandler(hub, cfgStore, uploadsDir)
+	hub := ws.NewHub(dockerClient, piholeClient, immichClient, cfgStore)
+
+	handler := api.NewHandler(hub, cfgStore, uploadsDir, dockerClient, apiToken)
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux, staticDir)
 

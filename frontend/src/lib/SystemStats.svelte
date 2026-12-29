@@ -5,11 +5,11 @@
   import { onDestroy } from 'svelte'
   import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip, Legend } from 'chart.js'
   import { fmtBytes, fmtBytesUnit, avg } from './format.js'
-  import { isDark, tooltipTheme, chartGridColor, makeGradient } from './chartTheme.js'
+  import { isDark, tooltipTheme, chartGridColor, makeGradient, tokenHex } from './chartTheme.js'
 
   Chart.register(LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip, Legend)
 
-  let { system, history = [] } = $props()
+  let { system, history = [], colors } = $props()
 
   let view = $state('gauge')
 
@@ -29,9 +29,9 @@
   })
 
   function tempColor(t) {
-    if (t >= 75) return '#ff3b30'
-    if (t >= 60) return '#ff9500'
-    return '#34c759'
+    if (t >= 75) return 'var(--red)'
+    if (t >= 60) return 'var(--orange)'
+    return 'var(--green)'
   }
 
   // ── Chart.js setup ──
@@ -128,6 +128,8 @@
 
   function createNetChart(canvas) {
     if (!canvas) return null
+    const accent = tokenHex('accent', '#007aff')
+    const green = tokenHex('green', '#34c759')
     const ctx = canvas.getContext('2d')
     const h = canvas.parentElement?.clientHeight || 72
     const options = baseOptions(0, 100)
@@ -143,18 +145,18 @@
           {
             label: '↑ TX',
             data: [],
-            borderColor: '#34c759',
-            backgroundColor: makeGradient(ctx, '#34c759', h),
+            borderColor: green,
+            backgroundColor: makeGradient(ctx, green, h),
             fill: true,
-            pointBackgroundColor: '#34c759',
+            pointBackgroundColor: green,
           },
           {
             label: '↓ RX',
             data: [],
-            borderColor: '#007AFF',
-            backgroundColor: makeGradient(ctx, '#007AFF', h),
+            borderColor: accent,
+            backgroundColor: makeGradient(ctx, accent, h),
             fill: true,
-            pointBackgroundColor: '#007AFF',
+            pointBackgroundColor: accent,
           },
         ],
       },
@@ -163,10 +165,10 @@
   }
 
   function initCharts() {
-    cpuChart = createChart(cpuCanvas, 'CPU', '#007AFF', { suffix: '%' })
-    ramChart = createChart(ramCanvas, 'RAM', '#34c759', { suffix: '%' })
-    diskChart = createChart(diskCanvas, 'Disk', '#ff9500', { suffix: '%' })
-    tempChart = createChart(tempCanvas, 'Temp', '#34c759', { min: 20, max: 90, suffix: '°C' })
+    cpuChart = createChart(cpuCanvas, 'CPU', tokenHex('accent', '#007aff'), { suffix: '%' })
+    ramChart = createChart(ramCanvas, 'RAM', tokenHex('green', '#34c759'), { suffix: '%' })
+    diskChart = createChart(diskCanvas, 'Disk', tokenHex('orange', '#ff9500'), { suffix: '%' })
+    tempChart = createChart(tempCanvas, 'Temp', tokenHex('green', '#34c759'), { min: 20, max: 90, suffix: '°C' })
     netChart = createNetChart(netCanvas)
   }
 
@@ -203,8 +205,9 @@
     chartsReady = false
   }
 
-  // Reinitialize charts every time the graph view mounts
+  // Reinitialize charts every time the graph view mounts or the colors change
   $effect(() => {
+    colors
     if (view === 'graph') {
       // Canvases just mounted — wait a frame then init
       requestAnimationFrame(() => {
@@ -278,7 +281,7 @@
     <div class="gauge-card card-surface">
       <svg class="ring" viewBox="0 0 36 36">
         <path class="bg" d={PATH}/>
-        <path class="fill" style="stroke:#007AFF" stroke-dasharray="{$cpuTween},100" d={PATH} filter="url(#ring-glow)"/>
+        <path class="fill" style="stroke:var(--accent)" stroke-dasharray="{$cpuTween},100" d={PATH} filter="url(#ring-glow)"/>
         <text x="18" y="16.5" class="val">{Math.round($cpuTween)}%</text>
       </svg>
       <span class="label">CPU</span>
@@ -287,7 +290,7 @@
     <div class="gauge-card card-surface">
       <svg class="ring" viewBox="0 0 36 36">
         <path class="bg" d={PATH}/>
-        <path class="fill" style="stroke:#34c759" stroke-dasharray="{$ramTween},100" d={PATH} filter="url(#ring-glow)"/>
+        <path class="fill" style="stroke:var(--green)" stroke-dasharray="{$ramTween},100" d={PATH} filter="url(#ring-glow)"/>
         <text x="18" y="16.5" class="val">{Math.round($ramTween)}%</text>
       </svg>
       <span class="label">RAM</span>
@@ -297,7 +300,7 @@
     <div class="gauge-card card-surface">
       <svg class="ring" viewBox="0 0 36 36">
         <path class="bg" d={PATH}/>
-        <path class="fill" style="stroke:#ff9500" stroke-dasharray="{$diskTween},100" d={PATH} filter="url(#ring-glow)"/>
+        <path class="fill" style="stroke:var(--orange)" stroke-dasharray="{$diskTween},100" d={PATH} filter="url(#ring-glow)"/>
         <text x="18" y="16.5" class="val">{Math.round($diskTween)}%</text>
       </svg>
       <span class="label">Disk</span>
@@ -320,13 +323,13 @@
       <div class="gauge-card card-surface net-card">
         <div class="net-rows">
           <div class="net-row">
-            <svg viewBox="0 0 24 24" fill="none" stroke="#34c759" stroke-width="2.5" width="15" height="15">
+            <svg viewBox="0 0 24 24" fill="none" stroke="var(--green)" stroke-width="2.5" width="15" height="15">
               <polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/>
             </svg>
             <span class="net-val">{fmtBytes(system.net.tx_bytes_s)}</span>
           </div>
           <div class="net-row">
-            <svg viewBox="0 0 24 24" fill="none" stroke="#007AFF" stroke-width="2.5" width="15" height="15">
+            <svg viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2.5" width="15" height="15">
               <polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/>
             </svg>
             <span class="net-val">{fmtBytes(system.net.rx_bytes_s)}</span>
@@ -342,7 +345,7 @@
     <div class="graph-card card-surface">
       <div class="graph-header">
         <span class="graph-label">CPU</span>
-        <span class="graph-current" style="color:#007AFF">{system.cpu.usage_percent}%</span>
+        <span class="graph-current" style="color:var(--accent)">{system.cpu.usage_percent}%</span>
       </div>
       <div class="chart-wrap"><canvas bind:this={cpuCanvas}></canvas></div>
       <div class="graph-footer">
@@ -354,7 +357,7 @@
     <div class="graph-card card-surface">
       <div class="graph-header">
         <span class="graph-label">RAM</span>
-        <span class="graph-current" style="color:#34c759">{system.ram.usage_percent}%</span>
+        <span class="graph-current" style="color:var(--green)">{system.ram.usage_percent}%</span>
       </div>
       <div class="chart-wrap"><canvas bind:this={ramCanvas}></canvas></div>
       <div class="graph-footer">
@@ -366,7 +369,7 @@
     <div class="graph-card card-surface">
       <div class="graph-header">
         <span class="graph-label">Disk</span>
-        <span class="graph-current" style="color:#ff9500">{system.disk.usage_percent}%</span>
+        <span class="graph-current" style="color:var(--orange)">{system.disk.usage_percent}%</span>
       </div>
       <div class="chart-wrap"><canvas bind:this={diskCanvas}></canvas></div>
       <div class="graph-footer">
@@ -394,15 +397,15 @@
         <div class="graph-header">
           <span class="graph-label">Network</span>
           <div class="net-legend">
-            <span style="color:#34c759">↑ {fmtBytes(system.net.tx_bytes_s)}</span>
-            <span style="color:#007AFF">↓ {fmtBytes(system.net.rx_bytes_s)}</span>
+            <span style="color:var(--green)">↑ {fmtBytes(system.net.tx_bytes_s)}</span>
+            <span style="color:var(--accent)">↓ {fmtBytes(system.net.rx_bytes_s)}</span>
           </div>
         </div>
         <div class="chart-wrap"><canvas bind:this={netCanvas}></canvas></div>
         <div class="graph-footer">
-          <span class="graph-meta" style="color:#34c759">↑ avg {fmtBytes(avg(history.map(h => h.net?.tx_bytes_s ?? 0)))}</span>
+          <span class="graph-meta" style="color:var(--green)">↑ avg {fmtBytes(avg(history.map(h => h.net?.tx_bytes_s ?? 0)))}</span>
           <span class="graph-meta dim">{windowLabel()}</span>
-          <span class="graph-meta" style="color:#007AFF">↓ avg {fmtBytes(avg(history.map(h => h.net?.rx_bytes_s ?? 0)))}</span>
+          <span class="graph-meta" style="color:var(--accent)">↓ avg {fmtBytes(avg(history.map(h => h.net?.rx_bytes_s ?? 0)))}</span>
         </div>
       </div>
     {/if}

@@ -5,6 +5,7 @@
   import PiholeStats from './lib/PiholeStats.svelte'
   import ImmichStats from './lib/ImmichStats.svelte'
   import Bookmarks from './lib/Bookmarks.svelte'
+  import { applyTheme } from './lib/theme.js'
 
   let history = $state([])
   // system is always exactly history's last element -- never set directly.
@@ -23,7 +24,16 @@
   let darkMode = $state(false)
 
   let services = $state([])
+  let theme = $state.raw({})
   let ws
+
+  // Background as last received from the server, to tell a change made elsewhere
+  // from text the user is typing here
+  let savedBg = ''
+  let savedBlur = 0
+
+  // A new object whenever colors change, so the charts know to redraw
+  let chartColors = $derived({ theme, darkMode })
 
   let hasWallpaper = $derived(
     bgInput && (bgInput.startsWith('http') || bgInput.startsWith('/') || bgInput.startsWith('data:'))
@@ -34,30 +44,57 @@
   async function loadConfig() {
     try {
       const res = await fetch('/api/config')
-      const cfg = await res.json()
-      services = cfg.services ?? []
-      bgInput = cfg.background ?? ''
-      bgBlur = cfg.background_blur ?? 0
-      if (bgInput) applyBg(bgInput)
-      applyBlur(bgBlur)
+      applyConfig(await res.json())
     } catch (e) {
       console.error('Failed to load config:', e)
     }
   }
 
-  async function saveConfig(newServices, newBg, newBlur) {
+  // Also runs when the config was changed elsewhere: another browser or the API
+  function applyConfig(cfg) {
+    services = cfg.services ?? []
+
+    const bg = cfg.background ?? ''
+    if (bg !== savedBg) {
+      savedBg = bgInput = bg
+      applyBg(bg)
+    }
+    const blur = cfg.background_blur ?? 0
+    if (blur !== savedBlur) {
+      savedBlur = bgBlur = blur
+      applyBlur(blur)
+    }
+
+    const newTheme = cfg.theme ?? {}
+    if (JSON.stringify(newTheme) !== JSON.stringify(theme)) {
+      theme = newTheme
+      applyTheme(theme)
+      loadDarkMode()
+    }
+  }
+
+  // Only send what changed: the server keeps the rest as it is
+  async function saveConfig(patch) {
     try {
-      await fetch('/api/config', {
+      const res = await fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          services: newServices,
-          background: newBg,
-          background_blur: newBlur ?? bgBlur,
-        }),
+        body: JSON.stringify(patch),
       })
+      if (!res.ok) throw new Error(await res.text())
+      applyConfig(await res.json())
     } catch (e) {
       console.error('Failed to save config:', e)
+    }
+  }
+
+  async function resetTheme() {
+    try {
+      const res = await fetch('/api/theme', { method: 'DELETE' })
+      if (!res.ok) throw new Error(await res.text())
+      applyConfig(await res.json())
+    } catch (e) {
+      console.error('Failed to reset styling:', e)
     }
   }
 
@@ -96,11 +133,19 @@
       }
       if (data.pihole) pihole = data.pihole
       if (data.immich) immich = data.immich
+      if (data.config) applyConfig(data.config)
     }
     ws.onclose = () => { connected = false; setTimeout(connect, 3000) }
   }
 
   // ── Dark mode ─────────────────────────────────────────────────────────────
+
+  // This browser's own choice, or else the theme's default
+  function loadDarkMode() {
+    const choice = localStorage.getItem('darkMode')
+    darkMode = choice === null ? theme.mode === 'dark' : choice === 'true'
+    applyDark(darkMode)
+  }
 
   function applyDark(dark) {
     document.documentElement.classList.toggle('dark', dark)
@@ -112,16 +157,11 @@
     applyDark(darkMode)
   }
 
-  function handleDarkToggle() {
-    toggleDark()
-    saveConfig(services, bgInput, bgBlur)
-  }
-
   // ── Services ──────────────────────────────────────────────────────────────
 
   function onServicesChange(updated) {
     services = updated
-    saveConfig(services, bgInput, bgBlur)
+    saveConfig({ services })
   }
 
   // ── Background ────────────────────────────────────────────────────────────
@@ -160,7 +200,7 @@
       const { url } = await res.json()
       bgInput = url
       applyBg(url)
-      saveConfig(services, url, bgBlur)
+      saveConfig({ background: url })
       showSettings = false
     } catch {
       console.error('Background upload failed')
@@ -173,7 +213,7 @@
   function saveBg() {
     applyBg(bgInput)
     applyBlur(bgBlur)
-    saveConfig(services, bgInput, bgBlur)
+    saveConfig({ background: bgInput, background_blur: bgBlur })
     showSettings = false
   }
 
@@ -182,7 +222,7 @@
     bgBlur = 0
     applyBg('')
     applyBlur(0)
-    saveConfig(services, '', 0)
+    saveConfig({ background: '', background_blur: 0 })
     showSettings = false
   }
 
@@ -192,7 +232,7 @@
   }
 
   function handleBlurCommit() {
-    saveConfig(services, bgInput, bgBlur)
+    saveConfig({ background_blur: bgBlur })
   }
 
   // ── Clock ─────────────────────────────────────────────────────────────────
@@ -205,8 +245,7 @@
   }
 
   onMount(() => {
-    darkMode = localStorage.getItem('darkMode') === 'true'
-    applyDark(darkMode)
+    loadDarkMode()
     connect()
     tickClock()
     clockId = setInterval(tickClock, 1000)
@@ -224,7 +263,7 @@
 <div class="app" class:has-wallpaper={hasWallpaper}>
   <header>
     <div class="header-left">
-      <span class="brand">Pi Dashboard</span>
+      <span class="brand">{theme.title || 'Pi Dashboard'}</span>
     </div>
 
     <div class="header-right">
@@ -252,7 +291,7 @@
               <button
                 class="toggle"
                 class:on={darkMode}
-                onclick={handleDarkToggle}
+                onclick={toggleDark}
                 role="switch"
                 aria-checked={darkMode}
                 aria-label="Dark mode"
@@ -299,6 +338,13 @@
               />
             </div>
 
+            {#if Object.keys(theme).length > 0}
+              <div class="settings-row">
+                <span class="settings-row-label">Custom styling</span>
+                <button class="bg-btn-clear" onclick={resetTheme}>Reset</button>
+              </div>
+            {/if}
+
           </div>
         {/if}
       </div>
@@ -330,7 +376,7 @@
             {/if}
           </div>
         </div>
-        <SystemStats {system} {history} />
+        <SystemStats {system} {history} colors={chartColors} />
       </section>
     {/if}
 
@@ -362,7 +408,7 @@
             <p class="section-sub">Click a container to see its CPU history</p>
           </div>
         </div>
-        <DockerList {containers} {containerHistory} />
+        <DockerList {containers} {containerHistory} colors={chartColors} />
       </section>
     {/if}
   </main>
@@ -400,7 +446,7 @@
   .has-wallpaper .uptime-badge {
     backdrop-filter: blur(12px) saturate(1.4);
     -webkit-backdrop-filter: blur(12px) saturate(1.4);
-    background: rgba(0,122,255,0.15);
+    background: color-mix(in srgb, var(--accent) 15%, transparent);
     text-shadow: 0 1px 3px rgba(0,0,0,0.3);
   }
 
@@ -772,7 +818,7 @@
     font-weight: 600;
     padding: 0.25rem 0.75rem;
     border-radius: 999px;
-    background: rgba(0,122,255,0.08);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
     color: var(--accent);
     white-space: nowrap;
   }

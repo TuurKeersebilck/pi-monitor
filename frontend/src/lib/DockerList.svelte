@@ -2,10 +2,10 @@
   import { onDestroy } from 'svelte'
   import { Chart, LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip } from 'chart.js'
   import { fmtBytes, fmtMem, avg } from './format.js'
-  import { isDark, tooltipTheme, chartGridColor, makeGradient } from './chartTheme.js'
+  import { isDark, tooltipTheme, chartGridColor, makeGradient, tokenHex } from './chartTheme.js'
   Chart.register(LineController, LineElement, PointElement, LinearScale, CategoryScale, Filler, Tooltip)
 
-  let { containers = [], containerHistory = {} } = $props()
+  let { containers = [], containerHistory = {}, colors } = $props()
 
   let expanded = $state(null)
   let sparkCpuCanvas = $state(null)
@@ -15,8 +15,8 @@
   // for which canvas/field/color they use -- looped over instead of
   // duplicating the create/update logic per metric.
   const SPARK_METRICS = [
-    { get canvas() { return sparkCpuCanvas }, key: 'cpu_percent', label: 'CPU %', color: '#007AFF', chart: null },
-    { get canvas() { return sparkRamCanvas }, key: 'mem_percent', label: 'RAM %', color: '#34c759', chart: null },
+    { get canvas() { return sparkCpuCanvas }, key: 'cpu_percent', label: 'CPU %', get color() { return tokenHex('accent', '#007aff') }, chart: null },
+    { get canvas() { return sparkRamCanvas }, key: 'mem_percent', label: 'RAM %', get color() { return tokenHex('green', '#34c759') }, chart: null },
   ]
 
   function toggle(name) {
@@ -116,8 +116,9 @@
     }
   }
 
-  // Create/recreate both charts when expanded row changes
+  // Create/recreate both charts when expanded row or colors change
   $effect(() => {
+    colors
     if (!expanded) { destroyCharts(); return }
     requestAnimationFrame(() => {
       if (SPARK_METRICS.some(m => !m.canvas)) return
@@ -168,6 +169,23 @@
           <span class="status-dot" class:running={c.running}></span>
 
           <span class="container-name">{c.name}</span>
+          {#if c.url}
+            <a
+              class="container-link"
+              href={c.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Open {c.name}"
+              aria-label="Open {c.name}"
+              onclick={(e) => e.stopPropagation()}
+              onkeydown={(e) => e.stopPropagation()}
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="13" height="13">
+                <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
+                <polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>
+              </svg>
+            </a>
+          {/if}
           <span class="image-tag">{shortImage(c.image)}</span>
 
           {#if c.running}
@@ -178,7 +196,7 @@
                 <div class="bar-track">
                   <div
                     class="bar-fill"
-                    style="width:{clamp(c.cpu_percent)}%;background:{barColor(c.cpu_percent) ?? '#007AFF'}"
+                    style="width:{clamp(c.cpu_percent)}%;background:{barColor(c.cpu_percent) ?? 'var(--accent)'}"
                   ></div>
                 </div>
                 <span class="bar-val">{(c.cpu_percent || 0).toFixed(1)}%</span>
@@ -189,7 +207,7 @@
                 <div class="bar-track">
                   <div
                     class="bar-fill"
-                    style="width:{clamp(c.mem_percent)}%;background:{barColor(c.mem_percent) ?? '#34c759'}"
+                    style="width:{clamp(c.mem_percent)}%;background:{barColor(c.mem_percent) ?? 'var(--green)'}"
                   ></div>
                 </div>
                 <div class="bar-stat">
@@ -221,25 +239,25 @@
             <div class="expand-avgs">
               <div class="avg-item">
                 <span class="avg-label">avg CPU</span>
-                <span class="avg-val" style="color:#007AFF">{avg(hist.map(d => d.cpu_percent ?? 0)).toFixed(1)}%</span>
+                <span class="avg-val" style="color:var(--accent)">{avg(hist.map(d => d.cpu_percent ?? 0)).toFixed(1)}%</span>
               </div>
               <div class="avg-divider"></div>
               <div class="avg-item">
                 <span class="avg-label">avg RAM</span>
-                <span class="avg-val" style="color:#34c759">{avg(hist.map(d => d.mem_percent ?? 0)).toFixed(1)}%</span>
+                <span class="avg-val" style="color:var(--green)">{avg(hist.map(d => d.mem_percent ?? 0)).toFixed(1)}%</span>
                 <span class="avg-sub">{fmtMem(avg(hist.map(d => d.mem_used_mb ?? 0)))}</span>
               </div>
               <span class="expand-pts">{hist.length} pts</span>
             </div>
             <div class="spark-row">
               <div class="spark-item">
-                <span class="spark-label" style="color:#007AFF">CPU %</span>
+                <span class="spark-label" style="color:var(--accent)">CPU %</span>
                 <div class="spark-wrap">
                   <canvas bind:this={sparkCpuCanvas}></canvas>
                 </div>
               </div>
               <div class="spark-item">
-                <span class="spark-label" style="color:#34c759">RAM %</span>
+                <span class="spark-label" style="color:var(--green)">RAM %</span>
                 <div class="spark-wrap">
                   <canvas bind:this={sparkRamCanvas}></canvas>
                 </div>
@@ -324,6 +342,15 @@
     text-overflow: ellipsis;
     flex-shrink: 0;
   }
+
+  .container-link {
+    display: flex;
+    flex-shrink: 0;
+    color: var(--text-3);
+    transition: color 0.15s;
+  }
+
+  .container-link:hover { color: var(--accent); }
 
   .image-tag {
     font-size: 0.72rem;

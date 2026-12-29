@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -77,6 +79,107 @@ func NewClient() (*Client, error) {
 	return &Client{cli: cli, prevNet: make(map[string]netSample)}, nil
 }
 
+// ContainerSummary describes a container without live stats, which are expensive to collect.
+type ContainerSummary struct {
+	Name          string   `json:"name"`
+	Image         string   `json:"image"`
+	State         string   `json:"state"`
+	Status        string   `json:"status"`
+	Group         string   `json:"group"`
+	URL           string   `json:"url"`
+	Ports         []Port   `json:"ports"`
+	SuggestedURLs []string `json:"suggested_urls"`
+}
+
+type Port struct {
+	Container uint16 `json:"container"`
+	Host      uint16 `json:"host,omitempty"`
+	Protocol  string `json:"protocol"`
+}
+
+// Summaries lists all containers, including stopped ones, sorted by name.
+func (c *Client) Summaries(ctx context.Context) ([]ContainerSummary, error) {
+	list, err := c.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
+	if err != nil {
+		return nil, err
+	}
+	ctrs := list.Items
+
+	out := make([]ContainerSummary, 0, len(ctrs))
+	for _, ctr := range ctrs {
+		sum := ContainerSummary{
+			Name:          containerName(ctr.Names),
+			Image:         ctr.Image,
+			State:         string(ctr.State),
+			Status:        ctr.Status,
+			Group:         ctr.Labels["dashboard.group"],
+			URL:           ctr.Labels["dashboard.url"],
+			Ports:         []Port{},
+			SuggestedURLs: proxyURLs(ctr.Labels),
+		}
+		for _, p := range ctr.Ports {
+			port := Port{Container: p.PrivatePort, Host: p.PublicPort, Protocol: p.Type}
+			if p.IP.IsLoopback() {
+				port.Host = 0 // only reachable from the host itself, so no use for a link
+			}
+			// Docker reports IPv4 and IPv6 bindings of the same port separately.
+			if !slices.Contains(sum.Ports, port) {
+				sum.Ports = append(sum.Ports, port)
+			}
+		}
+		out = append(out, sum)
+	}
+	slices.SortFunc(out, func(a, b ContainerSummary) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+var (
+	caddyLabel   = regexp.MustCompile(`^caddy(_\d+)?$`)
+	traefikLabel = regexp.MustCompile(`^traefik\.http\.routers\..+\.rule$`)
+	traefikHost  = regexp.MustCompile("Host\\(([^)]*)\\)")
+	hostname     = regexp.MustCompile(`^(https?://)?[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+(:\d+)?$`)
+)
+
+// proxyURLs guesses public URLs from the labels of caddy-docker-proxy and Traefik.
+func proxyURLs(labels map[string]string) []string {
+	urls := []string{}
+	add := func(host string) {
+		if !hostname.MatchString(host) {
+			return
+		}
+		if !strings.Contains(host, "://") {
+			host = "https://" + host
+		}
+		if !slices.Contains(urls, host) {
+			urls = append(urls, host)
+		}
+	}
+
+	for key, value := range labels {
+		switch {
+		case caddyLabel.MatchString(key):
+			for _, host := range strings.FieldsFunc(value, func(r rune) bool { return r == ',' || r == ' ' }) {
+				add(host)
+			}
+		case traefikLabel.MatchString(key):
+			for _, match := range traefikHost.FindAllStringSubmatch(value, -1) {
+				for _, host := range strings.Split(match[1], ",") {
+					add(strings.Trim(host, " `\"'"))
+				}
+			}
+		}
+	}
+	slices.Sort(urls)
+	return urls
+}
+
+func containerName(names []string) string {
+	if len(names) == 0 {
+		return "unknown"
+	}
+	return strings.TrimPrefix(names[0], "/")
+}
+
 const maxStatsWorkers = 8
 
 func (c *Client) ListContainers(ctx context.Context) ([]ContainerInfo, error) {
@@ -98,13 +201,8 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerInfo, error) {
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			name := "unknown"
-			if len(ctr.Names) > 0 {
-				name = strings.TrimPrefix(ctr.Names[0], "/")
-			}
-
 			info := ContainerInfo{
-				Name:    name,
+				Name:    containerName(ctr.Names),
 				Image:   ctr.Image,
 				Status:  ctr.Status,
 				Uptime:  parseUptime(ctr.Status),

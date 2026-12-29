@@ -86,5 +86,5 @@
   }
 
   .stat-value.accent { color: var(--accent); }
-  .stat-value.red { color: #ff3b30; }
+  .stat-value.red { color: var(--red); }
 </style>
