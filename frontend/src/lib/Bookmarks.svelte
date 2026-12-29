@@ -1,9 +1,10 @@
 <script>
-  /** @type {{ services: Array, onchange: (s: Array) => void }} */
+  /** @type {{ services: Array, onchange: (change: (services: Array) => Array) => void }} */
   let { services, onchange } = $props()
 
   let showDialog = $state(false)
-  let editIndex = $state(null)
+  // IDs, not indexes: the list can change while a dialog or menu is open
+  let editId = $state(null)
   let form = $state({ name: '', url: '', icon: '' })
   let error = $state('')
   let uploading = $state(false)
@@ -12,15 +13,14 @@
   function openDialog() {
     form = { name: '', url: '', icon: '' }
     error = ''
-    editIndex = null
+    editId = null
     showDialog = true
   }
 
-  function openEditDialog(i) {
-    const s = services[i]
+  function openEditDialog(s) {
     form = { name: s.name, url: s.url, icon: s.icon }
     error = ''
-    editIndex = i
+    editId = s.id
     showDialog = true
   }
 
@@ -28,20 +28,18 @@
     const name = form.name.trim()
     const url = form.url.trim()
     if (!name || !url) { error = 'Name and URL are required.'; return }
-    if (editIndex !== null) {
-      const updated = [...services]
-      updated[editIndex] = { name, url, icon: form.icon.trim() }
-      onchange(updated)
-    } else {
-      onchange([...services, { name, url, icon: form.icon.trim() }])
-    }
+    const saved = { name, url, icon: form.icon.trim() }
+    const id = editId
+    onchange(list => id !== null && list.some(s => s.id === id)
+      ? list.map(s => s.id === id ? { ...saved, id } : s)
+      : [...list, saved]) // the server assigns the ID
     form = { name: '', url: '', icon: '' }
     error = ''
     showDialog = false
   }
 
-  function remove(i) {
-    onchange(services.filter((_, idx) => idx !== i))
+  function remove({ id }) {
+    onchange(list => list.filter(s => s.id !== id))
   }
 
   async function handleIconFile(e) {
@@ -86,11 +84,11 @@
 <svelte:window onkeydown={handleKey} />
 
 <div class="grid">
-  {#each services as service, i (service.name)}
+  {#each services as service (service.id ?? service.name)}
     <div class="wrap">
       <button
         class="menu-btn"
-        onclick={(e) => { e.stopPropagation(); openMenu = openMenu === i ? null : i }}
+        onclick={(e) => { e.stopPropagation(); openMenu = openMenu === service.id ? null : service.id }}
         title="Options for {service.name}"
         aria-label="Options for {service.name}"
       >
@@ -98,11 +96,11 @@
           <circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/>
         </svg>
       </button>
-      {#if openMenu === i}
+      {#if openMenu === service.id}
         <div class="menu-backdrop" role="presentation" onclick={() => openMenu = null}></div>
         <div class="tile-menu">
-          <button class="tile-menu-item" onclick={() => { openMenu = null; openEditDialog(i) }}>Edit</button>
-          <button class="tile-menu-item danger" onclick={() => { openMenu = null; remove(i) }}>Delete</button>
+          <button class="tile-menu-item" onclick={() => { openMenu = null; openEditDialog(service) }}>Edit</button>
+          <button class="tile-menu-item danger" onclick={() => { openMenu = null; remove(service) }}>Delete</button>
         </div>
       {/if}
       <a class="card" href={service.url} target="_blank" rel="noopener noreferrer">
@@ -134,8 +132,8 @@
 
 {#if showDialog}
   <div class="overlay" role="presentation" onclick={() => showDialog = false} onkeydown={(e) => { if (e.key === 'Escape') showDialog = false }}>
-    <div class="dialog" role="dialog" aria-modal="true" aria-label={editIndex !== null ? 'Edit service' : 'Add service'} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-      <h3 class="dialog-title">{editIndex !== null ? 'Edit Service' : 'Add Service'}</h3>
+    <div class="dialog" role="dialog" aria-modal="true" aria-label={editId !== null ? 'Edit service' : 'Add service'} tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+      <h3 class="dialog-title">{editId !== null ? 'Edit Service' : 'Add Service'}</h3>
 
       <div class="field">
         <label class="field-label" for="svc-name">Name</label>
@@ -181,7 +179,7 @@
 
       <div class="actions">
         <button class="btn-cancel" onclick={() => showDialog = false}>Cancel</button>
-        <button class="btn-add" onclick={saveService}>{editIndex !== null ? 'Save' : 'Add'}</button>
+        <button class="btn-add" onclick={saveService}>{editId !== null ? 'Save' : 'Add'}</button>
       </div>
     </div>
   </div>
@@ -262,7 +260,7 @@
 
   .tile-menu-item:hover { background: var(--pill); }
 
-  .tile-menu-item.danger { color: #ff3b30; }
+  .tile-menu-item.danger { color: var(--red); }
 
   .card {
     display: flex;
@@ -344,7 +342,7 @@
     width: 100%;
   }
 
-  .add-card:hover { border-color: var(--accent); background: rgba(0,122,255,0.04); }
+  .add-card:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 4%, transparent); }
 
   .add-icon {
     width: 58px;
@@ -358,7 +356,7 @@
     transition: background 0.15s, color 0.15s;
   }
 
-  .add-card:hover .add-icon { background: rgba(0,122,255,0.1); color: var(--accent); }
+  .add-card:hover .add-icon { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); }
 
   /* Dialog */
   .overlay {
@@ -459,7 +457,7 @@
   .clear-icon {
     background: none;
     border: none;
-    color: #ff3b30;
+    color: var(--red);
     font-size: 0.75rem;
     font-weight: 600;
     cursor: pointer;
@@ -468,7 +466,7 @@
     width: fit-content;
   }
 
-  .error { font-size: 0.8rem; color: #ff3b30; margin: 0; }
+  .error { font-size: 0.8rem; color: var(--red); margin: 0; }
 
   .actions { display: flex; gap: 0.75rem; justify-content: flex-end; margin-top: 0.25rem; }
 

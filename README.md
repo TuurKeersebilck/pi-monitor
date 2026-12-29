@@ -13,6 +13,7 @@ A self-hosted homelab dashboard for Raspberry Pi. Shows live system stats, Docke
 - **Service bookmarks** — customizable shortcut cards to your self-hosted services
 - **Dark/light mode** — persisted per browser
 - **Custom background** — set a URL, hex color, or upload an image
+- **Assistant API**: let an AI assistant manage links and styling for you (optional)
 - **Live updates** — WebSocket connection, no page refresh needed
 
 ## Stack
@@ -59,7 +60,7 @@ Immich integration is optional — if `IMMICH_URL` or `IMMICH_API_KEY` are not s
 docker compose up -d
 ```
 
-The dashboard will be available on port `8080`. If you use a reverse proxy (Nginx Proxy Manager, Traefik, Caddy), point it there.
+The dashboard will be available on port `8080`. If you use a reverse proxy (Nginx Proxy Manager, Traefik, Caddy), point it there. It has to pass on the original `Host` header, which these three do by default.
 
 > **Note:** The `group_add` GID in `docker-compose.yml` is the Docker socket group GID on Raspberry Pi OS (`991`). Check yours with `stat -c '%g' /var/run/docker.sock` and update if different.
 
@@ -73,6 +74,49 @@ labels:
 ```
 
 Without the label, all containers appear under a single "Containers" section.
+
+To add a link next to a container's name, set `dashboard.url`:
+
+```yaml
+labels:
+  - dashboard.url=https://jellyfin.example.com
+```
+
+## Assistant API
+
+An optional REST API that lets an AI assistant (or a script) edit the dashboard: add, change, reorder and remove service links, set links, groups and visibility for Docker containers, and restyle the page. Changes appear live in every open browser.
+
+**Turn it on** by setting a token in `.env` and recreating the container:
+
+```bash
+echo "API_TOKEN=$(openssl rand -hex 32)" >> .env
+docker compose up -d
+```
+
+**Point your assistant at it.** The API describes itself, so this is enough:
+
+> Read https://dashboard.example.com/api/v1/openapi.json and use it to manage my dashboard. The API token is in the environment variable `DASHBOARD_TOKEN`. Add links for the running containers that have a web interface and don't have one yet.
+
+The assistant needs to be able to make HTTP requests to your dashboard, so use one that runs on your network, such as a coding agent in a terminal.
+
+| Endpoint | What it does |
+|---|---|
+| `GET /api/v1/openapi.json` | Full description of the API (no token needed) |
+| `GET`, `POST /api/v1/services` | List or add service links |
+| `PATCH`, `DELETE /api/v1/services/{id}` | Change, move or remove a link |
+| `GET /api/v1/containers` | List containers with ports and URLs guessed from Caddy or Traefik labels |
+| `PATCH`, `DELETE /api/v1/containers/{name}` | Set or undo a container's link, group and visibility |
+| `GET`, `PATCH`, `DELETE /api/v1/appearance` | Title, default mode, background, colors and custom CSS; `DELETE` resets the styling |
+
+```bash
+curl -X PATCH https://dashboard.example.com/api/v1/appearance \
+  -H "Authorization: Bearer $DASHBOARD_TOKEN" \
+  -d '{"light": {"accent": "#0f766e"}, "dark": {"accent": "#2dd4bf"}}'
+```
+
+Don't like the result? **Settings → Custom styling → Reset** brings back the built-in look. If the styling made that button unreachable, use `curl -X DELETE https://dashboard.example.com/api/theme`.
+
+> **Security:** the token only protects `/api/v1`. The dashboard itself has no login, so anyone who can open it can edit links and the background, as before. Keep it on a trusted network or behind a proxy with authentication. The API can't start, stop or change containers.
 
 ## Building from source
 
@@ -98,6 +142,7 @@ docker build -t pi-dashboard .
 | `PIHOLE_APP_PASSWORD` | _(empty)_ | Pi-hole app password |
 | `IMMICH_URL` | _(empty)_ | Immich base URL (optional) |
 | `IMMICH_API_KEY` | _(empty)_ | Immich API key (optional) |
+| `API_TOKEN` | _(empty)_ | Token for the assistant API, which is off when empty |
 | `LISTEN_ADDR` | `:8080` | Address the server listens on |
 | `STATIC_DIR` | `/app/frontend/dist` | Path to built frontend |
 | `DATA_DIR` | `/app/data` | Persistent data directory |

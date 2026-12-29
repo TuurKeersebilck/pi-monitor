@@ -1,0 +1,244 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Pi Dashboard assistant API",
+    "version": "1.0.0",
+    "description": "Edit a Pi Dashboard: the service links (bookmark cards), how Docker containers are shown, and the styling. Made for AI assistants and scripts.\n\nHow to work with it:\n- Every request except this document and /api/upload needs the header `Authorization: Bearer <API_TOKEN>`. The dashboard's owner sets API_TOKEN in its environment. Ask them for it if you don't have it.\n- Read before you write: GET the services, containers or appearance first, and keep a note of values you change so you can put them back.\n- PATCH only changes the fields you send.\n- Changes are saved at once and appear live in every open dashboard. There is no undo.\n- Errors look like {\"error\": \"what is wrong and how to fix it\"}.\n\nAdding links for running containers: GET /api/v1/containers and compare with GET /api/v1/services. `suggested_urls` comes from reverse proxy labels (Caddy, Traefik). If it is empty, a port with a `host` value is reachable on the dashboard host's address, for example http://<host>:<port>. Databases, caches and other containers without a web interface need no link. For icons, https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/<name>.svg covers most self-hosted apps (check that it exists first).\n\nThis API can't start, stop or change containers: it only changes what the dashboard shows."
+  },
+  "servers": [{ "url": "/" }],
+  "security": [{ "token": [] }],
+  "paths": {
+    "/api/v1/services": {
+      "get": {
+        "operationId": "listServices",
+        "summary": "List the service links, in display order",
+        "responses": {
+          "200": {
+            "description": "The links",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Service" } } } }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createService",
+        "summary": "Add a service link",
+        "description": "Does not check for duplicates: list the services first.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "allOf": [{ "$ref": "#/components/schemas/ServiceInput" }, { "required": ["name", "url"] }] },
+              "example": { "name": "Jellyfin", "url": "https://jellyfin.example.com", "icon": "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/svg/jellyfin.svg" }
+            }
+          }
+        },
+        "responses": {
+          "201": { "description": "The new link", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Service" } } } },
+          "400": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/services/{id}": {
+      "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "patch": {
+        "operationId": "updateService",
+        "summary": "Change or move a service link",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceInput" }, "example": { "position": 0 } } }
+        },
+        "responses": {
+          "200": { "description": "The changed link", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Service" } } } },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteService",
+        "summary": "Remove a service link",
+        "responses": { "204": { "description": "Removed" }, "404": { "$ref": "#/components/responses/Error" } }
+      }
+    },
+    "/api/v1/containers": {
+      "get": {
+        "operationId": "listContainers",
+        "summary": "List all Docker containers, including stopped and hidden ones",
+        "responses": {
+          "200": {
+            "description": "The containers, sorted by name",
+            "content": { "application/json": { "schema": { "type": "array", "items": { "$ref": "#/components/schemas/Container" } } } }
+          },
+          "502": { "$ref": "#/components/responses/Error" }
+        }
+      }
+    },
+    "/api/v1/containers/{name}": {
+      "parameters": [{ "name": "name", "in": "path", "required": true, "schema": { "type": "string" } }],
+      "patch": {
+        "operationId": "updateContainer",
+        "summary": "Change how a container is shown in the Docker list",
+        "description": "Takes priority over the container's dashboard.url and dashboard.group labels, and survives recreating the container under the same name. The Docker list updates within a few seconds.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "url": { "type": "string", "description": "Link shown next to the name. Empty goes back to the label's value." },
+                  "group": { "type": "string", "maxLength": 100, "description": "Section to show it in. Empty goes back to the label's value." },
+                  "hidden": { "type": "boolean", "description": "Leave it out of the Docker list." }
+                }
+              },
+              "example": { "url": "https://jellyfin.example.com", "group": "Media" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "The container as it is now shown", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Container" } } } },
+          "400": { "$ref": "#/components/responses/Error" },
+          "404": { "$ref": "#/components/responses/Error" },
+          "502": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "operationId": "resetContainer",
+        "summary": "Undo all changes made to how a container is shown",
+        "responses": { "204": { "description": "Back to the label values" } }
+      }
+    },
+    "/api/v1/appearance": {
+      "get": {
+        "operationId": "getAppearance",
+        "summary": "Get the current styling",
+        "description": "light and dark only list the tokens that differ from the built-in look.",
+        "responses": {
+          "200": { "description": "The styling", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Appearance" } } } }
+        }
+      },
+      "patch": {
+        "operationId": "updateAppearance",
+        "summary": "Change the styling",
+        "description": "Prefer the light and dark tokens over custom_css: they reach every component, including the charts. Set both modes, and keep text readable on bg and card-bg. In light and dark, only the tokens you send change; null puts one back to its default.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/Appearance" },
+              "example": { "light": { "accent": "#0f766e", "accent-hover": "#115e59" }, "dark": { "accent": "#2dd4bf", "accent-hover": "#5eead4" } }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "The new styling", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Appearance" } } } },
+          "400": { "$ref": "#/components/responses/Error" }
+        }
+      },
+      "delete": {
+        "operationId": "resetAppearance",
+        "summary": "Go back to the built-in look",
+        "description": "Resets title, mode, light, dark and custom_css. Keeps background and background_blur.",
+        "responses": {
+          "200": { "description": "The styling after the reset", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Appearance" } } } }
+        }
+      }
+    },
+    "/api/upload": {
+      "post": {
+        "operationId": "uploadImage",
+        "summary": "Upload an image to use as icon or background",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": { "type": "object", "required": ["file"], "properties": { "file": { "type": "string", "contentMediaType": "application/octet-stream" } } }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The path to use as icon or background",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "url": { "type": "string" } } }, "example": { "url": "/uploads/1700000000000000000.png" } } }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": { "token": { "type": "http", "scheme": "bearer" } },
+    "responses": {
+      "Error": {
+        "description": "What is wrong and how to fix it",
+        "content": { "application/json": { "schema": { "type": "object", "properties": { "error": { "type": "string" } } } } }
+      }
+    },
+    "schemas": {
+      "Service": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "url": { "type": "string" },
+          "icon": { "type": "string" }
+        }
+      },
+      "ServiceInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1, "maxLength": 100, "description": "Keep it short: the card shows about 14 characters." },
+          "url": { "type": "string", "description": "Full http:// or https:// URL." },
+          "icon": { "type": "string", "description": "Image URL or /uploads/ path. Empty uses the site's favicon, or the first letter of the name if it has none." },
+          "position": { "type": "integer", "description": "Place in the list, 0 is first. New links go last by default." }
+        }
+      },
+      "Container": {
+        "type": "object",
+        "properties": {
+          "name": { "type": "string" },
+          "image": { "type": "string" },
+          "state": { "type": "string", "examples": ["running", "exited"] },
+          "status": { "type": "string", "examples": ["Up 7 days (healthy)"] },
+          "group": { "type": "string" },
+          "url": { "type": "string" },
+          "hidden": { "type": "boolean" },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "container": { "type": "integer" },
+                "host": { "type": "integer", "description": "Only present if the port is published on the host." },
+                "protocol": { "type": "string" }
+              }
+            }
+          },
+          "suggested_urls": { "type": "array", "items": { "type": "string" }, "description": "Guessed from Caddy and Traefik labels." }
+        }
+      },
+      "Appearance": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "title": { "type": "string", "maxLength": 100, "description": "Name in the header and browser tab. Empty is \"Pi Dashboard\"." },
+          "mode": { "type": "string", "enum": ["", "light", "dark"], "description": "Default mode. Browsers where the dark mode toggle was ever used keep their own choice." },
+          "background": { "type": "string", "description": "Page background: image URL, /uploads/ path or CSS color. Covers the bg token. Empty for none." },
+          "background_blur": { "type": "number", "minimum": 0, "maximum": 30, "description": "Blur of the background in pixels." },
+          "light": { "$ref": "#/components/schemas/Tokens" },
+          "dark": { "$ref": "#/components/schemas/Tokens" },
+          "custom_css": { "type": "string", "maxLength": 65536, "description": "Extra CSS for what tokens can't do, such as spacing, fonts or corner radius. Replaces the previous custom_css as a whole. Useful selectors: #bg-layer (page background, also for gradients), header, .brand, main, .card-surface (all cards), .grid .card (service links), .container-row (Docker list), .gauge-card, .widget-row. Plain selectors are enough: custom_css always wins from the built-in styles, except inline ones (gauge and bar colors, use tokens for those). Tokens are available as var(--accent) and so on; dark mode sets the class dark on html." }
+        }
+      },
+      "Tokens": {
+        "type": "object",
+        "description": "Design tokens and their CSS value. text-2 and text-3 are secondary and faint text; green, orange and red are status colors; pill is the background of small buttons and badges; ring-track is the empty part of gauges and bars; card-shine is a highlight along the top edge of cards. card-shadow and card-shadow-hover take a box-shadow value, the others a color.",
+        "propertyNames": {
+          "enum": ["bg", "bg-elevated", "text", "text-2", "text-3", "accent", "accent-hover", "green", "orange", "red", "header-bg", "border", "border-subtle", "pill", "pill-hover", "input-bg", "ring-track", "card-bg", "card-bg-hover", "card-border", "card-shadow", "card-shadow-hover", "card-shine"]
+        },
+        "additionalProperties": { "type": ["string", "null"], "maxLength": 200 }
+      }
+    }
+  }
+}

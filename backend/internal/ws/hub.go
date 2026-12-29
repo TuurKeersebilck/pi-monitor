@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/tuurk/dashboard/internal/config"
 	"github.com/tuurk/dashboard/internal/docker"
 	"github.com/tuurk/dashboard/internal/immich"
 	"github.com/tuurk/dashboard/internal/pihole"
@@ -22,9 +23,10 @@ const (
 
 type Payload struct {
 	System     *system.Stats         `json:"system,omitempty"`
-	Containers []docker.ContainerInfo `json:"containers,omitempty"`
+	Containers []docker.ContainerInfo `json:"containers,omitzero"` // omitzero: an empty list must still be sent
 	Pihole     *pihole.Stats         `json:"pihole,omitempty"`
 	Immich     *immich.Stats         `json:"immich,omitempty"`
+	Config     *config.Config        `json:"config,omitempty"`
 	Error      string                `json:"error,omitempty"`
 }
 
@@ -34,18 +36,20 @@ type Hub struct {
 	docker     *docker.Client
 	pihole     *pihole.Client
 	immich     *immich.Client
+	cfgStore   *config.Store
 	cancelPoll context.CancelFunc
 
 	containerPollMu   sync.Mutex
 	lastContainerPoll time.Time
 }
 
-func NewHub(dockerClient *docker.Client, piholeClient *pihole.Client, immichClient *immich.Client) *Hub {
+func NewHub(dockerClient *docker.Client, piholeClient *pihole.Client, immichClient *immich.Client, cfgStore *config.Store) *Hub {
 	return &Hub{
-		clients: make(map[*websocket.Conn]struct{}),
-		docker:  dockerClient,
-		pihole:  piholeClient,
-		immich:  immichClient,
+		clients:  make(map[*websocket.Conn]struct{}),
+		docker:   dockerClient,
+		pihole:   piholeClient,
+		immich:   immichClient,
+		cfgStore: cfgStore,
 	}
 }
 
@@ -159,7 +163,33 @@ func (h *Hub) broadcastContainers() {
 		log.Printf("ws: docker error: %v", err)
 		return
 	}
+
+	cfg, err := h.cfgStore.Load()
+	if err != nil {
+		log.Printf("ws: config error, showing containers without overrides: %v", err)
+	} else {
+		containers = applyOverrides(containers, cfg.Containers)
+	}
 	h.send(Payload{Containers: containers})
+}
+
+func applyOverrides(containers []docker.ContainerInfo, overrides map[string]config.ContainerOverride) []docker.ContainerInfo {
+	visible := make([]docker.ContainerInfo, 0, len(containers))
+	for _, c := range containers {
+		o := overrides[c.Name]
+		if o.Hidden {
+			continue
+		}
+		c.URL, c.Group = o.Resolve(c.URL, c.Group)
+		visible = append(visible, c)
+	}
+	return visible
+}
+
+// BroadcastConfig pushes a changed config to all open dashboards, so edits from
+// the API or another browser show up without a reload.
+func (h *Hub) BroadcastConfig(cfg *config.Config) {
+	h.send(Payload{Config: cfg})
 }
 
 func (h *Hub) broadcastSlow() {

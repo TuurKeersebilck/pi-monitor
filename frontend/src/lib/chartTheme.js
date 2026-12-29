@@ -36,3 +36,16 @@ export function makeGradient(ctx, hex, height, topAlpha = 0.3) {
   grad.addColorStop(1, hexToRgba(hex, 0))
   return grad
 }
+
+const colorCtx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+
+// Current value of a color token as #rrggbb: a canvas can't use CSS variables.
+export function tokenHex(name, fallback) {
+  colorCtx.fillStyle = fallback
+  colorCtx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue(`--${name}`).trim() || fallback
+  // Draw it and read it back: works for every notation, also oklch() and color-mix()
+  colorCtx.clearRect(0, 0, 1, 1)
+  colorCtx.fillRect(0, 0, 1, 1)
+  const [r, g, b] = colorCtx.getImageData(0, 0, 1, 1).data
+  return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('')
+}
