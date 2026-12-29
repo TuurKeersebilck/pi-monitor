@@ -1,5 +1,5 @@
 # Build stage — Go backend
-FROM golang:1.25-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 WORKDIR /build
 
@@ -7,7 +7,7 @@ COPY backend/ .
 RUN go mod tidy && CGO_ENABLED=0 GOOS=linux go build -o dashboard ./cmd/server
 
 # Build stage — Svelte frontend
-FROM node:22-alpine AS frontend
+FROM node:24-alpine AS frontend
 
 WORKDIR /frontend
 COPY frontend/package*.json ./
@@ -16,7 +16,7 @@ COPY frontend/ .
 RUN npm run build
 
 # Final image
-FROM alpine:3.21
+FROM alpine:3.25
 
 RUN adduser -D -u 1000 app
 

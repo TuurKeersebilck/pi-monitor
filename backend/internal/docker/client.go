@@ -8,8 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/docker/docker/api/types/container"
-	"github.com/docker/docker/client"
+	"github.com/moby/moby/client"
 
 	"github.com/tuurk/dashboard/internal/roundutil"
 )
@@ -71,7 +70,7 @@ type Client struct {
 }
 
 func NewClient() (*Client, error) {
-	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -81,10 +80,11 @@ func NewClient() (*Client, error) {
 const maxStatsWorkers = 8
 
 func (c *Client) ListContainers(ctx context.Context) ([]ContainerInfo, error) {
-	ctrs, err := c.cli.ContainerList(ctx, container.ListOptions{All: true})
+	list, err := c.cli.ContainerList(ctx, client.ContainerListOptions{All: true})
 	if err != nil {
 		return nil, err
 	}
+	ctrs := list.Items
 
 	results := make([]ContainerInfo, len(ctrs))
 	sem := make(chan struct{}, maxStatsWorkers)
@@ -138,7 +138,8 @@ func (c *Client) ListContainers(ctx context.Context) ([]ContainerInfo, error) {
 }
 
 func (c *Client) fillStats(ctx context.Context, info *ContainerInfo, id string) {
-	resp, err := c.cli.ContainerStats(ctx, id, false)
+	// Without the previous sample Docker leaves precpu_stats empty and every CPU percentage is wrong.
+	resp, err := c.cli.ContainerStats(ctx, id, client.ContainerStatsOptions{IncludePreviousSample: true})
 	if err != nil {
 		log.Printf("docker: stats unavailable for %s: %v", info.Name, err)
 		return

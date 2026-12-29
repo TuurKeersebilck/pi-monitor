@@ -2,7 +2,7 @@
 
 A self-hosted homelab dashboard for Raspberry Pi. Shows live system stats, Docker container status, Pi-hole metrics, and Immich stats — all in one clean interface.
 
-![Go](https://img.shields.io/badge/Go-1.24-blue) ![Svelte](https://img.shields.io/badge/Svelte-5-orange) ![Docker](https://img.shields.io/badge/Docker-ready-2496ED) ![License](https://img.shields.io/badge/license-MIT-green)
+![Go](https://img.shields.io/badge/Go-1.27-blue) ![Svelte](https://img.shields.io/badge/Svelte-5-orange) ![Docker](https://img.shields.io/badge/Docker-ready-2496ED) ![License](https://img.shields.io/badge/license-MIT-green)
 
 ## Features
 
